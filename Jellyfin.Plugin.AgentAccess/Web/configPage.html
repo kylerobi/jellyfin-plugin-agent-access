@@ -26,6 +26,11 @@
                 #AgentAccessPage .aa-meta { opacity: .75; font-size: .9em; }
                 #AgentAccessPage .aa-reason { margin: .6em 0; white-space: pre-wrap; overflow-wrap: anywhere; }
                 #AgentAccessPage .aa-warnbox { margin: .6em 0; padding: .5em .8em; border-radius: var(--aa-round); background: rgba(217,83,79,.15); border: 1px solid var(--aa-bad); }
+                #AgentAccessPage .aa-sec { margin: .5em 0; }
+                #AgentAccessPage .aa-sec-h { font-size: .78em; text-transform: uppercase; letter-spacing: .06em; opacity: .7; margin-bottom: .15em; }
+                #AgentAccessPage .aa-sensbox { margin: .7em 0; padding: .55em .8em; border-radius: var(--aa-round); background: rgba(224,160,48,.10); border: 1px solid var(--aa-warn); }
+                #AgentAccessPage .aa-sensbox ul { margin: .2em 0 .2em 1.2em; padding: 0; }
+                #AgentAccessPage .aa-step { margin: .8em 0; padding-left: .8em; border-left: 3px solid rgba(255,255,255,.15); }
                 #AgentAccessPage .aa-cautionbox { margin: .6em 0; padding: .5em .8em; border-radius: var(--aa-round); background: rgba(224,160,48,.12); border: 1px solid var(--aa-warn); }
                 #AgentAccessPage .aa-call { font-family: monospace; padding: .4em .7em; border-radius: var(--aa-round); background: rgba(0,0,0,.35); overflow-wrap: anywhere; }
                 #AgentAccessPage .aa-call b { color: var(--aa-accent); margin-right: .5em; }
@@ -358,7 +363,8 @@
                 var isScope = pick(p, 'Kind') === 'Scope';
                 var html = '<h3>' + esc(pick(p, 'Title')) + '</h3>' +
                     '<div class="aa-meta">From token <b>' + esc(pick(p, 'TokenName')) + '</b> · ' + esc(when(pick(p, 'CreatedUtc'))) + ' · expires ' + esc(when(pick(p, 'ExpiresUtc'))) + '</div>';
-                if (pick(p, 'Reason')) { html += '<div class="aa-reason">' + esc(pick(p, 'Reason')) + '</div>'; }
+                if (!isScope && pick(p, 'Description')) { html += section('What it runs', pick(p, 'Description')); }
+                if (pick(p, 'Reason')) { html += section('Why', pick(p, 'Reason')); }
                 if (isScope) {
                     var s = state.scopes.filter(function (x) { return pick(x, 'Key') === pick(p, 'Scope'); })[0];
                     html += '<div class="aa-cautionbox">' + esc(s ? pick(s, 'Description') : pick(p, 'Scope')) + '</div>';
@@ -368,9 +374,16 @@
                             return '<option value="' + o[0] + '"' + (o[0] === h ? ' selected' : '') + '>Allow for ' + o[1] + '</option>';
                         }).join('') + '</select></div>';
                 } else {
-                    if (pick(p, 'Warning')) { html += '<div class="aa-warnbox">' + esc(pick(p, 'Warning')) + '</div>'; }
-                    html += '<div class="aa-call"><b>' + esc(pick(p, 'Method')) + '</b>' + esc(pick(p, 'Path')) + '</div>';
-                    html += '<div class="aa-preview"><div class="aa-meta">Loading the current values…</div></div>';
+                    html += sensitiveBox(p);
+                    var steps = stepsOf(p);
+                    steps.forEach(function (st, i) {
+                        html += '<div class="aa-step">' +
+                            (steps.length > 1 ? '<div class="aa-sec-h">Step ' + (i + 1) + ' of ' + steps.length + '</div><div class="aa-reason">' + esc(pick(st, 'Description')) + '</div>' : '') +
+                            (pick(st, 'Warning') ? '<div class="aa-warnbox">' + esc(pick(st, 'Warning')) + '</div>' : '') +
+                            '<div class="aa-call"><b>' + esc(pick(st, 'Method')) + '</b>' + esc(pick(st, 'Path')) + '</div>' +
+                            '<div class="aa-preview" data-step="' + i + '"><div class="aa-meta">Loading the current values…</div></div></div>';
+                    });
+                    if (steps.length > 1) { html += '<div class="aa-meta">Steps run in this order and stop at the first one that fails. Each step is checked against the settings as they are when it runs.</div>'; }
                 }
                 html += '<div class="aa-btns">' +
                     '<button is="emby-button" type="button" class="raised button-submit emby-button aa-approve"><span>' + (isScope ? 'Allow' : 'Approve and run') + '</span></button>' +
@@ -381,30 +394,7 @@
                 var msg = card.querySelector('.aa-msg');
 
                 if (!isScope) {
-                    var preview = card.querySelector('.aa-preview');
-                    var raw = pick(p, 'Body') || '';
-                    fetchCurrent(p).then(function (current) {
-                        var out = '';
-                        if (raw && current !== null) {
-                            try {
-                                var prepared = prepareBody(p, current);
-                                out = diffTable(current, prepared.proposed, JSON.parse(raw));
-                            } catch (e) {
-                                out = '<div class="aa-warnbox">' + esc(e.message) + '</div>';
-                            }
-                        }
-                        if (raw) {
-                            var pretty = raw;
-                            try { pretty = JSON.stringify(JSON.parse(raw), null, 2); } catch (e) { }
-                            out += '<details' + (current === null || /^Runs new code/.test(pick(p, 'Warning') || '') ? ' open' : '') + '><summary>Body sent</summary><pre class="aa-json">' + esc(pretty) + '</pre></details>';
-                            if (/\[redacted(-email|-ip)?\]/.test(raw)) {
-                                out += '<div class="aa-cautionbox">The body contains a blanked-out value inside some text. Approving would save that placeholder text.</div>';
-                            }
-                        } else {
-                            out += '<div class="aa-meta">No body.</div>';
-                        }
-                        preview.innerHTML = out;
-                    });
+                    stepsOf(p).forEach(function (st, i) { previewStep(st, card.querySelector('.aa-preview[data-step="' + i + '"]')); });
                 }
 
                 card.querySelector('.aa-approve').addEventListener('click', function () {
@@ -431,23 +421,93 @@
                 return card;
             }
 
-            // Approves a change, runs it with the administrator's sign-in, and reports the result back.
+            function section(label, text) {
+                return '<div class="aa-sec"><div class="aa-sec-h">' + esc(label) + '</div><div class="aa-reason">' + esc(text) + '</div></div>';
+            }
+
+            // Older proposals have no Steps: their Method/Path/Body is the only step.
+            function stepsOf(p) {
+                var s = pick(p, 'Steps');
+                if (s && s.length) { return s; }
+                return [{ Description: pick(p, 'Description'), Method: pick(p, 'Method'), Path: pick(p, 'Path'), Body: pick(p, 'Body'), Warning: pick(p, 'Warning'), ResultStatus: pick(p, 'ResultStatus'), Result: pick(p, 'Result') }];
+            }
+
+            function sensitiveBox(p) {
+                var said = pick(p, 'SensitiveInfo') || [];
+                var noticed = pick(p, 'Noticed') || [];
+                var li = function (x) { return '<li>' + esc(x) + '</li>'; };
+                var out = '<div class="aa-sensbox"><div class="aa-sec-h">Sensitive information it needs</div>';
+                if (said.length) { out += '<ul>' + said.map(li).join('') + '</ul>'; }
+                else if (pick(p, 'Description')) { out += '<div>The agent says this needs none.</div>'; }
+                else { out += '<div>Not given (made before this was required).</div>'; }
+                if (noticed.length) { out += '<div class="aa-sec-h" style="margin-top:.5em">Also noticed by Agent Access</div><ul>' + noticed.map(li).join('') + '</ul>'; }
+                return out + '</div>';
+            }
+
+            function previewStep(st, el) {
+                var raw = pick(st, 'Body') || '';
+                fetchCurrent(st).then(function (current) {
+                    var out = '';
+                    if (raw && current !== null) {
+                        try {
+                            var prepared = prepareBody(st, current);
+                            out = diffTable(current, prepared.proposed, JSON.parse(raw));
+                        } catch (e) {
+                            out = '<div class="aa-warnbox">' + esc(e.message) + '</div>';
+                        }
+                    }
+                    if (raw) {
+                        var pretty = raw;
+                        try { pretty = JSON.stringify(JSON.parse(raw), null, 2); } catch (e) { }
+                        out += '<details' + (current === null || /^Runs new code/.test(pick(st, 'Warning') || '') ? ' open' : '') + '><summary>Body sent</summary><pre class="aa-json">' + esc(pretty) + '</pre></details>';
+                        if (/\[redacted(-email|-ip)?\]/.test(raw)) {
+                            out += '<div class="aa-cautionbox">The body contains a blanked-out value inside some text. Approving would save that placeholder text.</div>';
+                        }
+                    } else {
+                        out += '<div class="aa-meta">No body.</div>';
+                    }
+                    el.innerHTML = out;
+                });
+            }
+
+            // Approves a change, runs each step with the administrator's sign-in, and reports the results back.
             function run(id, note) {
                 return api('POST', 'Proposals/' + id + '/Approve', { Note: note }).then(function (p) {
-                    return fetchCurrent(p).then(function (current) {
-                        var prepared;
-                        try { prepared = prepareBody(p, current); } catch (e) {
-                            return api('POST', 'Proposals/' + id + '/Result', { Status: 0, Body: e.message }).then(function () { throw e; });
-                        }
-                        return call(pick(p, 'Method'), pick(p, 'Path'), prepared.body).then(function (r) {
-                            return api('POST', 'Proposals/' + id + '/Result', { Status: r.status, Body: (r.text || '').slice(0, 4000) }).then(function () {
-                                if (!r.ok) { throw new Error('Jellyfin answered ' + r.status + (r.text ? ': ' + r.text.slice(0, 300) : '')); }
-                                return 'Done (' + r.status + ').';
+                    var steps = stepsOf(p);
+                    var results = [];
+                    function report(status, body) {
+                        return api('POST', 'Proposals/' + id + '/Result', { Status: status, Body: body, Steps: results });
+                    }
+                    function fail(label, text, status) {
+                        var m = label + text + (steps.length > 1 ? ' Later steps were not run.' : '');
+                        return report(status, m).then(function () { throw new Error(m); });
+                    }
+                    function next(i) {
+                        if (i >= steps.length) {
+                            var last = results[results.length - 1];
+                            return report(last.Status, steps.length > 1 ? 'All ' + steps.length + ' steps done.' : last.Body).then(function () {
+                                return 'Done (' + (steps.length > 1 ? steps.length + ' steps' : last.Status) + ').';
                             });
-                        }, function (err) {
-                            return api('POST', 'Proposals/' + id + '/Result', { Status: 0, Body: String(err) }).then(function () { throw err; });
+                        }
+                        var st = steps[i];
+                        var label = steps.length > 1 ? 'Step ' + (i + 1) + ': ' : '';
+                        return fetchCurrent(st).then(function (current) {
+                            var prepared;
+                            try { prepared = prepareBody(st, current); } catch (e) {
+                                results.push({ Status: 0, Body: e.message });
+                                return fail(label, e.message, 0);
+                            }
+                            return call(pick(st, 'Method'), pick(st, 'Path'), prepared.body).then(function (r) {
+                                results.push({ Status: r.status, Body: (r.text || '').slice(0, 4000) });
+                                if (!r.ok) { return fail(label, 'Jellyfin answered ' + r.status + (r.text ? ': ' + r.text.slice(0, 300) : ''), r.status); }
+                                return next(i + 1);
+                            }, function (err) {
+                                results.push({ Status: 0, Body: String(err) });
+                                return fail(label, String(err), 0);
+                            });
                         });
-                    });
+                    }
+                    return next(0);
                 });
             }
 
@@ -459,7 +519,12 @@
                 box.innerHTML = list.map(function (p) {
                     var st = pick(p, 'Status');
                     var isScope = pick(p, 'Kind') === 'Scope';
-                    var detail = isScope ? '' : '<div class="aa-call"><b>' + esc(pick(p, 'Method')) + '</b>' + esc(pick(p, 'Path')) + '</div>';
+                    var detail = isScope ? '' : stepsOf(p).map(function (st, i, arr) {
+                        var rs = pick(st, 'ResultStatus');
+                        return '<div class="aa-call"><b>' + esc(pick(st, 'Method')) + '</b>' + esc(pick(st, 'Path')) +
+                            (arr.length > 1 ? ' <span class="aa-meta">· step ' + (i + 1) + (rs != null ? ', answer ' + esc(rs) : ', not run') + '</span>' : '') + '</div>';
+                    }).join('') + (pick(p, 'Description') ? '<details><summary>What it ran</summary><div class="aa-reason">' + esc(pick(p, 'Description')) + '</div></details>' : '') +
+                        ((pick(p, 'SensitiveInfo') || []).length ? '<details><summary>Sensitive information it needed</summary><div class="aa-reason">' + (pick(p, 'SensitiveInfo') || []).map(esc).join('<br>') + '</div></details>' : '');
                     var result = pick(p, 'Result');
                     return '<div class="aa-card"><h3><span class="aa-pill ' + esc(st) + '">' + esc(st === 'Running' ? 'Approved, no result' : st) + '</span>' + esc(pick(p, 'Title')) + '</h3>' +
                         '<div class="aa-meta">Token <b>' + esc(pick(p, 'TokenName')) + '</b> · asked ' + esc(when(pick(p, 'CreatedUtc'))) +

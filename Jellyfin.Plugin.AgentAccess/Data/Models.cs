@@ -93,6 +93,21 @@ public class Proposal
     /// <summary>Why, written by the assistant.</summary>
     public string Reason { get; set; } = string.Empty;
 
+    /// <summary>What it runs, in plain words, written by the assistant.</summary>
+    public string Description { get; set; } = string.Empty;
+
+    /// <summary>Sensitive information the assistant says it needs or touches (empty = it says none).</summary>
+    public List<string> SensitiveInfo { get; set; } = new();
+
+    /// <summary>Sensitive things the plugin noticed itself (hidden values reused, user accounts, code changes).</summary>
+    public List<string> Noticed { get; set; } = new();
+
+    /// <summary>Calls run in order, stopping at the first failure. Empty for older proposals: then Method/Path/Body is the only step.</summary>
+    public List<ProposalStep> Steps { get; set; } = new();
+
+    public IReadOnlyList<ProposalStep> AllSteps() =>
+        Steps.Count > 0 ? Steps : new[] { new ProposalStep { Description = Description, Method = Method, Path = Path, Body = Body, Warning = Warning, ResultStatus = ResultStatus, Result = Result } };
+
     // ---- Change ----
     public string Method { get; set; } = string.Empty;
 
@@ -130,6 +145,24 @@ public class Proposal
     public string? Result { get; set; }
 
     public DateTime? FinishedUtc { get; set; }
+}
+
+public class ProposalStep
+{
+    public string Description { get; set; } = string.Empty;
+
+    public string Method { get; set; } = string.Empty;
+
+    public string Path { get; set; } = string.Empty;
+
+    public string Body { get; set; } = string.Empty;
+
+    public string? Warning { get; set; }
+
+    /// <summary>Null until the step has run (or if it never ran because an earlier one failed).</summary>
+    public int? ResultStatus { get; set; }
+
+    public string? Result { get; set; }
 }
 
 public class AuditEntry

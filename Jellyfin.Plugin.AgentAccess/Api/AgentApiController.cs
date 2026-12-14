@@ -81,7 +81,8 @@ public class AgentApiController : ControllerBase
         },
         Propose = new[]
         {
-            "POST /AgentAccess/Api/Proposals  { \"title\": \"...\", \"reason\": \"...\", \"method\": \"POST\", \"path\": \"/ScheduledTasks/Running/{taskId}\", \"body\": { ... } }",
+            "POST /AgentAccess/Api/Proposals  { \"title\": \"...\", \"description\": \"what this runs\", \"reason\": \"why\", \"sensitiveInfo\": [\"...\"] or [], \"method\": \"POST\", \"path\": \"/ScheduledTasks/Running/{taskId}\", \"body\": { ... } }",
+            "Several calls in one proposal: replace method/path/body with \"steps\": [ { \"description\": \"...\", \"method\": \"POST\", \"path\": \"...\", \"body\": { ... } }, ... ] (at most 10). They run in order and stop at the first failure.",
             "POST /AgentAccess/Api/ScopeRequests  { \"scope\": \"logs\", \"reason\": \"...\", \"hours\": 1 }",
             "GET /AgentAccess/Api/Proposals, GET /AgentAccess/Api/Proposals/{id}, DELETE /AgentAccess/Api/Proposals/{id} (cancel while pending)",
         },
@@ -91,7 +92,7 @@ public class AgentApiController : ControllerBase
             "To change settings, send the whole settings object you read from Config, with your edits. Hidden values read as __REDACTED:kind, notes__ (for example __REDACTED:email, valid__ or __REDACTED:secret, set, 35 chars, SPACES at start or end__): they describe the value without showing it, and are not the real value. Sending any __REDACTED...__ value back keeps the value on the server as it is.",
             "Sign-in, passwords, API keys, first-run setup, backups, Agent Access itself and plugins that keep email addresses (Account Requests, Password Reset) can never be proposed.",
             "Plugin settings can be read only for plugins the administrator allowed. For plugins that keep email addresses, every address, user name and sender/recipient field is blanked too. Email addresses are blanked out everywhere.",
-            "Explain each proposal in plain words in title and reason: that's what the administrator reads.",
+            "Every proposal needs, in plain words: a title; a description of what it runs; the reason it is needed; and sensitiveInfo, listing any sensitive information it needs or touches (user accounts, hidden settings, file paths, logs, personal data), or [] if none. That is what the administrator reads before approving.",
         },
         Scopes = Scopes.All.Select(s => new { s.Key, s.Label, s.Description, s.Sensitive }),
     };
@@ -218,33 +219,99 @@ public class AgentApiController : ControllerBase
     {
         var t = Token;
         var config = Plugin.Instance!.Configuration;
-        var method = (body.Method ?? string.Empty).Trim().ToUpperInvariant();
-        var path = (body.Path ?? string.Empty).Trim();
-        var json = body.Body is { ValueKind: not JsonValueKind.Undefined and not JsonValueKind.Null } b ? b.GetRawText() : string.Empty;
+        var from = AgentAuthFilter.ClientAddress(HttpContext);
 
         if (string.IsNullOrWhiteSpace(body.Title))
         {
             return BadRequest(new { error = "Give the proposal a title: one line saying what it changes." });
         }
 
-        var refusal = ChangePolicy.Refuse(method, path, json, config.ExtraBlockedPaths);
-        if (refusal is not null)
+        if (Clip(body.Description, 4000).Length < 20)
         {
-            _audit.Add(t.Name, t.Id, "propose", $"{method} {path}: refused ({refusal})", "denied", AgentAuthFilter.ClientAddress(HttpContext));
-            return BadRequest(new { error = refusal });
+            return BadRequest(new { error = "Give a description: in plain words, what this runs and what it will change (at least a sentence)." });
         }
 
-        var codeRisk = _reader.CodeRisk(method, path, json);
-        if (codeRisk is not null && !config.AllowCodeChanges)
+        if (Clip(body.Reason, 4000).Length < 20)
         {
-            var why = codeRisk + " Proposals like this are turned off (Agent Access → Settings).";
-            _audit.Add(t.Name, t.Id, "propose", $"{method} {ChangePolicy.Split(path).Path}: refused ({why})", "denied", AgentAuthFilter.ClientAddress(HttpContext));
-            return BadRequest(new { error = why });
+            return BadRequest(new { error = "Give a reason: why this is needed, what problem it fixes or what task it is part of (at least a sentence)." });
+        }
+
+        if (body.SensitiveInfo is null)
+        {
+            return BadRequest(new { error = "List the sensitive information this needs or touches in sensitiveInfo (user accounts, hidden settings, file paths, logs, personal data...), or send [] if there is none. The administrator sees it on the card." });
+        }
+
+        var asked = body.Steps is { Count: > 0 }
+            ? body.Steps
+            : new List<StepBody> { new() { Description = body.Description, Method = body.Method, Path = body.Path, Body = body.Body } };
+        if (asked.Count > 10)
+        {
+            return BadRequest(new { error = "At most 10 steps in one proposal." });
+        }
+
+        var steps = new List<ProposalStep>();
+        var noticed = new List<string>();
+        for (var i = 0; i < asked.Count; i++)
+        {
+            var a = asked[i];
+            var label = asked.Count > 1 ? $"Step {i + 1}: " : string.Empty;
+            var method = (a.Method ?? string.Empty).Trim().ToUpperInvariant();
+            var path = (a.Path ?? string.Empty).Trim();
+            var json = a.Body is { ValueKind: not JsonValueKind.Undefined and not JsonValueKind.Null } b ? b.GetRawText() : string.Empty;
+            if (asked.Count > 1 && string.IsNullOrWhiteSpace(a.Description))
+            {
+                return BadRequest(new { error = $"{label}give each step a description of what it does." });
+            }
+
+            var refusal = ChangePolicy.Refuse(method, path, json, config.ExtraBlockedPaths);
+            var codeRisk = refusal is null ? _reader.CodeRisk(method, path, json) : null;
+            if (refusal is null && codeRisk is not null && !config.AllowCodeChanges)
+            {
+                refusal = codeRisk + " Proposals like this are turned off (Agent Access → Settings).";
+            }
+
+            if (refusal is not null)
+            {
+                _audit.Add(t.Name, t.Id, "propose", $"{method} {path}: refused ({refusal})", "denied", from);
+                return BadRequest(new { error = label + refusal });
+            }
+
+            if (codeRisk is not null)
+            {
+                noticed.Add(label + codeRisk);
+            }
+
+            if (json.Contains("__REDACTED", StringComparison.Ordinal))
+            {
+                noticed.Add(label + "Reuses saved values that are hidden from the agent (passwords, keys, addresses). Your browser fills them in from the current settings; the agent never sees them.");
+            }
+
+            var normal = ChangePolicy.Split(path).Path;
+            if (normal.StartsWith("/Users", StringComparison.OrdinalIgnoreCase))
+            {
+                noticed.Add(label + "Changes a user account or its permissions.");
+            }
+
+            steps.Add(new ProposalStep
+            {
+                Description = Clip(asked.Count > 1 ? a.Description : body.Description, 2000),
+                Method = method,
+                Path = path,
+                Body = json,
+                Warning = codeRisk is not null ? "Runs new code or grants full control: " + codeRisk + " Read the whole body below before approving." : ChangePolicy.Warn(method, path),
+            });
         }
 
         if (_store.PendingCount(t.Id) >= Math.Max(1, config.MaxPendingPerToken))
         {
             return StatusCode(429, new { error = "Too many proposals are waiting. Wait for the administrator, or cancel some." });
+        }
+
+        var granted = t.Scopes.Where(kv => kv.Value is null || kv.Value > DateTime.UtcNow).Select(kv => kv.Key)
+            .Where(k => Scopes.All.Any(s => s.Key == k && s.Sensitive)).ToList();
+        if (granted.Count > 0)
+        {
+            noticed.Add("This token can currently read: " + string.Join(", ", granted.Select(k => Scopes.All.First(s => s.Key == k).Label.ToLowerInvariant())) + ".");
         }
 
         var p = new Proposal
@@ -253,15 +320,21 @@ public class AgentApiController : ControllerBase
             TokenId = t.Id,
             TokenName = t.Name,
             Title = Clip(body.Title, 200),
+            Description = Clip(body.Description, 4000),
             Reason = Clip(body.Reason, 4000),
-            Method = method,
-            Path = path,
-            Body = json,
-            Warning = codeRisk is not null ? "Runs new code or grants full control: " + codeRisk + " Read the whole body below before approving." : ChangePolicy.Warn(method, path),
+            SensitiveInfo = body.SensitiveInfo.Select(x => Clip(x, 300)).Where(x => x.Length > 0).Take(20).ToList(),
+            Noticed = noticed.Distinct().ToList(),
+            Steps = steps,
+            Method = steps[0].Method,
+            Path = steps[0].Path,
+            Body = steps[0].Body,
+            Warning = steps.Select(x => x.Warning).FirstOrDefault(w => w is not null && w.StartsWith("Runs new code", StringComparison.Ordinal))
+                ?? steps.Select(x => x.Warning).FirstOrDefault(w => w is not null),
             ExpiresUtc = DateTime.UtcNow.AddHours(Math.Clamp(config.ProposalExpiryHours, 1, 24 * 30)),
         };
         _store.AddProposal(p);
-        _audit.Add(t.Name, t.Id, "propose", $"{method} {ChangePolicy.Split(path).Path}: {p.Title}", "info", AgentAuthFilter.ClientAddress(HttpContext));
+        var what = steps.Count > 1 ? $"{steps.Count} steps" : $"{p.Method} {ChangePolicy.Split(p.Path).Path}";
+        _audit.Add(t.Name, t.Id, "propose", $"{what}: {p.Title}", "info", from);
         return Ok(ForAgent(p));
     }
 
@@ -280,6 +353,11 @@ public class AgentApiController : ControllerBase
         if (t.HasScope(scope.Key))
         {
             return BadRequest(new { error = "This token already has that scope." });
+        }
+
+        if (Clip(body.Reason, 4000).Length < 20)
+        {
+            return BadRequest(new { error = "Give a reason: what you need to read and why, in at least a sentence. The administrator sees it on the card." });
         }
 
         if (_store.Proposals(t.Id).Any(p => p.Kind == ProposalKind.Scope && p.Status == ProposalStatus.Pending && p.Scope == scope.Key))
@@ -314,9 +392,12 @@ public class AgentApiController : ControllerBase
         Kind = p.Kind.ToString(),
         Status = p.Status.ToString(),
         p.Title,
+        p.Description,
         p.Reason,
+        p.SensitiveInfo,
         p.Method,
         p.Path,
+        Steps = p.Kind == ProposalKind.Change ? p.AllSteps().Select(x => new { x.Description, x.Method, x.Path, x.ResultStatus, x.Result }) : null,
         p.Scope,
         p.Hours,
         p.CreatedUtc,
@@ -344,10 +425,25 @@ public class AgentApiController : ControllerBase
 
         public string? Reason { get; set; }
 
-        [Required]
+        public string? Description { get; set; }
+
+        public List<string>? SensitiveInfo { get; set; }
+
+        public List<StepBody>? Steps { get; set; }
+
         public string? Method { get; set; }
 
-        [Required]
+        public string? Path { get; set; }
+
+        public JsonElement? Body { get; set; }
+    }
+
+    public class StepBody
+    {
+        public string? Description { get; set; }
+
+        public string? Method { get; set; }
+
         public string? Path { get; set; }
 
         public JsonElement? Body { get; set; }

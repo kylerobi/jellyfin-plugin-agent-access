@@ -264,11 +264,20 @@ public class AdminController : ControllerBase
             return Conflict(new { error = "This proposal was already decided." });
         }
 
-        // Checked again at approval in case the block list changed since it was proposed.
-        var refusal = ChangePolicy.Refuse(running.Method, running.Path, running.Body, Config.ExtraBlockedPaths);
-        if (refusal is null && !Config.AllowCodeChanges && _reader.CodeRisk(running.Method, running.Path, running.Body) is { } risk)
+        // Checked again at approval in case the block list or settings changed since it was proposed.
+        string? refusal = null;
+        foreach (var step in running.AllSteps())
         {
-            refusal = risk + " Proposals like this are turned off in Settings.";
+            refusal = ChangePolicy.Refuse(step.Method, step.Path, step.Body, Config.ExtraBlockedPaths);
+            if (refusal is null && !Config.AllowCodeChanges && _reader.CodeRisk(step.Method, step.Path, step.Body) is { } risk)
+            {
+                refusal = risk + " Proposals like this are turned off in Settings.";
+            }
+
+            if (refusal is not null)
+            {
+                break;
+            }
         }
 
         if (refusal is not null)
@@ -277,7 +286,8 @@ public class AdminController : ControllerBase
             return BadRequest(new { error = refusal });
         }
 
-        _audit.Add(Actor, token.Id, "approve", $"{running.Method} {ChangePolicy.Split(running.Path).Path}: {running.Title}", "info", From);
+        var what = running.Steps.Count > 1 ? $"{running.Steps.Count} steps" : $"{running.Method} {ChangePolicy.Split(running.Path).Path}";
+        _audit.Add(Actor, token.Id, "approve", $"{what}: {running.Title}", "info", From);
         return Ok(running);
     }
 
@@ -298,17 +308,36 @@ public class AdminController : ControllerBase
     [HttpPost("Proposals/{id}/Result")]
     public IActionResult Result([FromRoute] Guid id, [FromBody] ResultBody body)
     {
-        var ok = body.Status is >= 200 and < 300;
-        var token = _store.Proposal(id) is { } prop ? _store.Token(prop.TokenId) : null;
+        var prop = _store.Proposal(id);
+        var token = prop is null ? null : _store.Token(prop.TokenId);
         // The assistant can read this result, so it is redacted as if read with no extra scopes.
-        var text = token is null ? string.Empty : _redact.Text(body.Body, new AgentToken { Id = token.Id });
-        var p = _store.Transition(id, ProposalStatus.Running, x => Finish(x, ok, body.Status, text));
+        var bare = new AgentToken { Id = token?.Id ?? Guid.Empty };
+        string Clean(string? s) => token is null ? string.Empty : _redact.Text(s, bare);
+        var stepCount = prop?.Steps.Count ?? 0;
+        var results = body.Steps ?? new List<ResultBody>();
+        var ok = stepCount > 1
+            ? results.Count == stepCount && results.All(r => r.Status is >= 200 and < 300)
+            : body.Status is >= 200 and < 300;
+        var text = Clean(body.Body);
+        var p = _store.Transition(id, ProposalStatus.Running, x =>
+        {
+            for (var i = 0; i < x.Steps.Count; i++)
+            {
+                var r = i < results.Count ? results[i] : (x.Steps.Count == 1 ? body : null);
+                x.Steps[i].ResultStatus = r?.Status;
+                var stepText = r is null ? null : Clean(r.Body);
+                x.Steps[i].Result = stepText is { Length: > 4000 } ? stepText[..4000] + "…" : stepText;
+            }
+
+            Finish(x, ok, body.Status, text);
+        });
         if (p is null)
         {
             return Conflict(new { error = "This proposal isn't running." });
         }
 
-        _audit.Add(Actor, p.TokenId, ok ? "done" : "failed", $"{p.Method} {ChangePolicy.Split(p.Path).Path} -> {body.Status}", ok ? "allowed" : "error", From);
+        var doneWhat = p.Steps.Count > 1 ? $"{results.Count(r => r.Status is >= 200 and < 300)} of {p.Steps.Count} steps" : $"{p.Method} {ChangePolicy.Split(p.Path).Path}";
+        _audit.Add(Actor, p.TokenId, ok ? "done" : "failed", $"{doneWhat} -> {body.Status}", ok ? "allowed" : "error", From);
         return Ok(p);
     }
 
@@ -452,5 +481,8 @@ public class AdminController : ControllerBase
         public int Status { get; set; }
 
         public string? Body { get; set; }
+
+        /// <summary>One result per step that ran, in order (multi-step proposals).</summary>
+        public List<ResultBody>? Steps { get; set; }
     }
 }

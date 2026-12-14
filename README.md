@@ -10,8 +10,10 @@ manage it without an administrator API key.
   reads, whatever its scopes. Without the user-names scope, user names and device names (such as "Living Room TV") are replaced by
   stand-ins such as `user-3f9a` and `device-0b12`. Hidden settings show what kind of value they hide and whether it looks
   right, never the value.
-- **Changes need your approval.** A token can't change anything. It can only propose a Jellyfin API call, with a title and
-  a reason. The proposal waits on the plugin's Dashboard page, with a before/after view for settings, and runs only when you
+- **Changes need your approval.** A token can't change anything. It can only propose Jellyfin API calls (one, or up to 10
+  steps run in order). Every proposal must say what it runs, why, and which sensitive information it needs; the card shows
+  those, plus anything sensitive the plugin notices itself (hidden values reused, user accounts, what the token can
+  currently read). The proposal waits on the plugin's Dashboard page, with a before/after view for settings, and runs only when you
   press **Approve and run**. It runs from your browser with your own sign-in, so the plugin never holds an administrator key.
 - **Email addresses stay private.** Email addresses are blanked out in everything a token reads, including logs and the
   results of approved changes. Plugin settings are readable only for plugins you tick in **Settings**. For plugins that
@@ -111,15 +113,34 @@ everything.
 | `POST /Proposals`, `GET /Proposals`, `GET /Proposals/{id}`, `DELETE /Proposals/{id}` | can propose changes |
 | `POST /ScopeRequests` | any token |
 
-A proposal is a Jellyfin API call:
+A proposal is a Jellyfin API call. `description` (what it runs), `reason` (why) and `sensitiveInfo` (sensitive
+information it needs or touches, or `[]` for none) are required:
 
 ```json
 {
   "title": "Turn on hardware decoding for HEVC",
+  "description": "Saves the transcoding settings with HEVC hardware decoding turned on. Nothing else changes.",
   "reason": "Transcodes of HEVC files use 100% CPU; the GPU supports HEVC decoding.",
+  "sensitiveInfo": ["Transcoding settings, including the hidden transcode folder path (kept as it is)"],
   "method": "POST",
   "path": "/System/Configuration/encoding",
   "body": { "...": "the whole settings object as read from /Config/Server/encoding, with the change" }
+}
+```
+
+For several calls, send `steps` instead of `method`/`path`/`body` (at most 10). They run in order when approved and
+stop at the first failure; each step's result is returned with the proposal:
+
+```json
+{
+  "title": "Turn off auto discovery, then clean the cache",
+  "description": "Turns off auto discovery in Networking, then runs the Clean Cache Directory task.",
+  "reason": "Auto discovery isn't used on this network, and the cache folder has grown large.",
+  "sensitiveInfo": [],
+  "steps": [
+    { "description": "Save network settings with Auto discovery off.", "method": "POST", "path": "/System/Configuration/network", "body": { "...": "..." } },
+    { "description": "Run the Clean Cache Directory task.", "method": "POST", "path": "/ScheduledTasks/Running/{taskId}" }
+  ]
 }
 ```
 
