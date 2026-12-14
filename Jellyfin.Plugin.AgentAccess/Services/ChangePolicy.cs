@@ -89,7 +89,8 @@ public static partial class ChangePolicy
             }
         }
 
-        if (PasswordPath().IsMatch(normal))
+        // A plugin whose name contains "Password" (Password Reset) is installed by name, so the package path is exempt.
+        if (!IsPackageInstallPath(normal) && PasswordPath().IsMatch(normal))
         {
             return "Password changes can never be proposed.";
         }
@@ -316,6 +317,11 @@ public static partial class ChangePolicy
 
         return null;
     }
+
+    // Exactly /Packages/Installed/{name}: one segment, so nothing else can hide behind the exemption.
+    private static bool IsPackageInstallPath(string normal) =>
+        normal.StartsWith("/Packages/Installed/", StringComparison.OrdinalIgnoreCase)
+        && normal.IndexOf('/', "/Packages/Installed/".Length) < 0;
 
     private static bool MentionsGuid(string path, Guid id)
     {
