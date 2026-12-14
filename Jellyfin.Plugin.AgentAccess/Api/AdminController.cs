@@ -162,6 +162,19 @@ public class AdminController : ControllerBase
         return Ok(new { Token = ForAdmin(t), Secret = secret });
     }
 
+    [HttpPost("Tokens/{id}/Pause")]
+    public IActionResult PauseToken([FromRoute] Guid id, [FromBody] PauseBody body)
+    {
+        var t = _store.UpdateToken(id, x => x.PausedUtc = body.Paused ? x.PausedUtc ?? DateTime.UtcNow : null);
+        if (t is null)
+        {
+            return NotFound(new { error = "No such token." });
+        }
+
+        _audit.Add(Actor, id, body.Paused ? "pause-token" : "resume-token", t.Name, "info", From);
+        return Ok(ForAdmin(t));
+    }
+
     [HttpPost("Tokens/{id}/Revoke")]
     public IActionResult Revoke([FromRoute] Guid id)
     {
@@ -227,6 +240,11 @@ public class AdminController : ControllerBase
         {
             _store.Transition(id, ProposalStatus.Pending, x => Reject(x, "The token is no longer active."));
             return Conflict(new { error = "The token that proposed this is revoked or expired." });
+        }
+
+        if (token.PausedUtc is not null)
+        {
+            return Conflict(new { error = "The token that proposed this is paused. Resume it before approving." });
         }
 
         if (p.Kind == ProposalKind.Scope)
@@ -499,6 +517,7 @@ public class AdminController : ControllerBase
         t.CreatedBy,
         t.ExpiresUtc,
         t.RevokedUtc,
+        t.PausedUtc,
         t.LastUsedUtc,
         t.LastUsedFrom,
         t.Active,

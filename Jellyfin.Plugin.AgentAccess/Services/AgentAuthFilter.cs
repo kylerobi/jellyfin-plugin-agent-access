@@ -147,6 +147,11 @@ public class AgentAuthFilter : IAsyncAuthorizationFilter, IAsyncActionFilter
             refusal = "This token was revoked.";
             status = 401;
         }
+        else if (token.PausedUtc is not null)
+        {
+            refusal = "This token is paused by the server administrator.";
+            status = 503;
+        }
         else if (token.ExpiresUtc <= DateTime.UtcNow)
         {
             refusal = "This token has expired. Ask the server administrator to extend or rotate it.";

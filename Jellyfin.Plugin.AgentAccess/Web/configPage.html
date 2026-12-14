@@ -55,7 +55,7 @@
                 #AgentAccessPage table.aa-table td:nth-child(2) { overflow-wrap: normal; word-break: normal; }
                 #AgentAccessPage .aa-pill { white-space: nowrap; display: inline-block; padding: .05em .6em; border-radius: 1em; font-size: .8em; margin: 0 .3em .2em 0; vertical-align: middle; background: rgba(255,255,255,.12); }
                 #AgentAccessPage .aa-pill.aa-sens { background: rgba(224,160,48,.25); }
-                #AgentAccessPage .aa-pill.Pending, #AgentAccessPage .aa-pill.Running { background: var(--aa-warn); color: #000; }
+                #AgentAccessPage .aa-pill.Pending, #AgentAccessPage .aa-pill.Running, #AgentAccessPage .aa-pill.Paused { background: var(--aa-warn); color: #000; }
                 #AgentAccessPage .aa-pill.Done, #AgentAccessPage .aa-pill.Active, #AgentAccessPage .aa-pill.allowed { background: var(--aa-good); color: #000; }
                 #AgentAccessPage .aa-pill.Failed, #AgentAccessPage .aa-pill.Rejected, #AgentAccessPage .aa-pill.Revoked, #AgentAccessPage .aa-pill.denied, #AgentAccessPage .aa-pill.error { background: var(--aa-bad); color: #fff; }
                 #AgentAccessPage .aa-pill.Expired, #AgentAccessPage .aa-pill.Cancelled { background: rgba(255,255,255,.2); }
@@ -264,7 +264,7 @@
             }
 
             function renderStatus() {
-                var active = state.tokens.filter(function (t) { return pick(t, 'Active'); }).length;
+                var active = state.tokens.filter(function (t) { return pick(t, 'Active') && !pick(t, 'PausedUtc'); }).length;
                 $('StatusBar').classList.toggle('aa-paused', state.paused);
                 $('StatusText').textContent = state.paused
                     ? 'Access is paused. Every token is refused and nothing can be approved.'
@@ -379,6 +379,8 @@
                 var isScope = pick(p, 'Kind') === 'Scope';
                 var html = '<h3>' + esc(pick(p, 'Title')) + '</h3>' +
                     '<div class="aa-meta">From token <b>' + esc(pick(p, 'TokenName')) + '</b>' + threadTag(p) + ' · ' + esc(when(pick(p, 'CreatedUtc'))) + ' · expires ' + esc(when(pick(p, 'ExpiresUtc'))) + '</div>';
+                var owner = state.tokens.filter(function (t) { return pick(t, 'Id') === pick(p, 'TokenId'); })[0];
+                if (owner && pick(owner, 'PausedUtc')) { html += '<div class="aa-cautionbox">This token is paused. Resume it on the Tokens tab before approving.</div>'; }
                 if (!isScope && pick(p, 'Description')) { html += section('What it runs', pick(p, 'Description')); }
                 if (pick(p, 'Reason')) { html += section('Why', pick(p, 'Reason')); }
                 if (isScope) {
@@ -616,6 +618,7 @@
             function tokenState(t) {
                 if (pick(t, 'RevokedUtc')) { return 'Revoked'; }
                 if (new Date(pick(t, 'ExpiresUtc')) <= new Date()) { return 'Expired'; }
+                if (pick(t, 'PausedUtc')) { return 'Paused'; }
                 return 'Active';
             }
 
@@ -641,16 +644,18 @@
                     card.innerHTML = '<h3><span class="aa-pill ' + st + '">' + st + '</span>' + esc(pick(t, 'Name')) + ' <span class="aa-meta">' + esc(pick(t, 'Hint')) + '…</span></h3>' +
                         '<div class="aa-meta">Created ' + esc(when(pick(t, 'CreatedUtc'))) + (pick(t, 'CreatedBy') ? ' by ' + esc(pick(t, 'CreatedBy')) : '') +
                         ' · ' + (st === 'Revoked' ? 'revoked ' + esc(when(pick(t, 'RevokedUtc'))) : (st === 'Expired' ? 'expired ' : 'expires ') + esc(when(pick(t, 'ExpiresUtc')))) +
+                        (st === 'Paused' ? ' · paused ' + esc(when(pick(t, 'PausedUtc'))) : '') +
                         ' · last used ' + (pick(t, 'LastUsedUtc') ? esc(when(pick(t, 'LastUsedUtc'))) + ' from ' + esc(pick(t, 'LastUsedFrom')) : 'never') + '</div>' +
                         '<div style="margin:.5em 0">' + chips + '</div>' +
                         '<div class="aa-meta">' + (pick(t, 'CanPropose') ? 'Can propose changes' : 'Read only') + ' · ' +
                         (nets.length ? 'only from ' + esc(nets.join(', ')) : 'from any address') +
                         (pick(t, 'RequestsPerMinute') ? ' · ' + esc(pick(t, 'RequestsPerMinute')) + ' requests/min' : '') + '</div>' +
                         '<div class="aa-btns">' +
+                        (st === 'Active' || st === 'Paused' ? '<button is="emby-button" type="button" class="raised emby-button" data-act="pause"><span>' + (st === 'Paused' ? 'Resume' : 'Pause') + '</span></button>' : '') +
                         (st !== 'Revoked' ? '<button is="emby-button" type="button" class="raised emby-button" data-act="edit"><span>Edit</span></button>' +
                             '<button is="emby-button" type="button" class="raised emby-button" data-act="rotate"><span>New secret</span></button>' +
                             '<button is="emby-button" type="button" class="raised emby-button aa-danger" data-act="revoke"><span>Revoke</span></button>' : '') +
-                        (st !== 'Active' ? '<button is="emby-button" type="button" class="raised emby-button" data-act="delete"><span>Delete</span></button>' : '') +
+                        (st === 'Revoked' || st === 'Expired' ? '<button is="emby-button" type="button" class="raised emby-button" data-act="delete"><span>Delete</span></button>' : '') +
                         '</div>';
                     card.addEventListener('click', function (ev) {
                         var b = ev.target.closest('button[data-act]');
@@ -664,6 +669,10 @@
             function tokenAction(t, act) {
                 var id = pick(t, 'Id');
                 if (act === 'edit') { openForm(t); return; }
+                if (act === 'pause') {
+                    api('POST', 'Tokens/' + id + '/Pause', { Paused: !pick(t, 'PausedUtc') }).then(load, function (e) { say('TokensMsg', e.message, 'err'); });
+                    return;
+                }
                 if (act === 'rotate') {
                     if (!window.confirm('Give "' + pick(t, 'Name') + '" a new secret? The current one stops working at once.')) { return; }
                     api('POST', 'Tokens/' + id + '/Rotate').then(function (r) { showSecret(pick(pick(r, 'Token'), 'Name'), pick(r, 'Secret')); load(); }, function (e) { say('TokensMsg', e.message, 'err'); });

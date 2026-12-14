@@ -28,6 +28,7 @@ manage it without an administrator API key.
   administrator are refused unless you allow them in **Settings**. When allowed, they carry a red warning and show the whole
   body, because approving one by mistake would run code on the server or in every user's browser.
 
+- **Pause one token or all.** **Pause** on a token refuses it until you press **Resume**, keeping its scopes, threads and waiting proposals (which can't be approved while it's paused). **Pause all access** at the top does the same for every token.
 - **Destructive changes are off by default.** Deleting anything (media, libraries, users, devices, plugins), shutting the
   server down or disabling a user is refused unless you allow it in **Settings**, and then carries a red warning.
 - **Requests are checked before they're read.** The token, address, rate limit and scope are checked before the request

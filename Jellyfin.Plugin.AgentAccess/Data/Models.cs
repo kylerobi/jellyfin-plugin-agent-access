@@ -37,6 +37,9 @@ public class AgentToken
 
     public DateTime? RevokedUtc { get; set; }
 
+    /// <summary>Set while the administrator has paused this token. A paused token is refused, but can be resumed.</summary>
+    public DateTime? PausedUtc { get; set; }
+
     public DateTime? LastUsedUtc { get; set; }
 
     public string? LastUsedFrom { get; set; }
