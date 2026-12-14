@@ -247,6 +247,118 @@ public class AccessStore
         }
     }
 
+    // ---------------- Threads ----------------
+
+    public const int MaxUpdatesPerThread = 300;
+
+    public List<AgentThread> Threads(Guid? tokenId = null)
+    {
+        lock (_lock)
+        {
+            return _state.Threads.Where(t => tokenId is null || t.TokenId == tokenId).OrderByDescending(t => t.UpdatedUtc).Select(Clone).ToList();
+        }
+    }
+
+    public AgentThread? Thread(Guid id)
+    {
+        lock (_lock)
+        {
+            var t = _state.Threads.FirstOrDefault(x => x.Id == id);
+            return t is null ? null : Clone(t);
+        }
+    }
+
+    public int OpenThreadCount(Guid tokenId)
+    {
+        lock (_lock)
+        {
+            return _state.Threads.Count(t => t.TokenId == tokenId && t.Status == ThreadStatus.Open);
+        }
+    }
+
+    public void AddThread(AgentThread t)
+    {
+        lock (_lock)
+        {
+            _state.Threads.Add(Clone(t));
+            // Keep the newest 300 closed threads.
+            var old = _state.Threads.Where(x => x.Status == ThreadStatus.Closed).OrderByDescending(x => x.UpdatedUtc).Skip(300).Select(x => x.Id).ToHashSet();
+            _state.Threads.RemoveAll(x => old.Contains(x.Id));
+            Save();
+        }
+    }
+
+    /// <summary>Changes a thread under the lock. The change returns false to leave it untouched.</summary>
+    public AgentThread? UpdateThread(Guid id, Func<AgentThread, bool> change)
+    {
+        lock (_lock)
+        {
+            var t = _state.Threads.FirstOrDefault(x => x.Id == id);
+            if (t is null || !change(t))
+            {
+                return null;
+            }
+
+            t.UpdatedUtc = DateTime.UtcNow;
+            if (t.Updates.Count > MaxUpdatesPerThread)
+            {
+                t.Updates.RemoveRange(0, t.Updates.Count - MaxUpdatesPerThread);
+            }
+
+            Save();
+            return Clone(t);
+        }
+    }
+
+    /// <summary>Closes a thread and ends the scopes granted for it. Returns the scopes removed, or null if it wasn't open.</summary>
+    public List<string>? CloseThread(Guid id, string by, string? note)
+    {
+        lock (_lock)
+        {
+            var t = _state.Threads.FirstOrDefault(x => x.Id == id);
+            if (t is null || t.Status != ThreadStatus.Open)
+            {
+                return null;
+            }
+
+            t.Status = ThreadStatus.Closed;
+            t.ClosedUtc = t.UpdatedUtc = DateTime.UtcNow;
+            t.ClosedBy = by;
+            if (!string.IsNullOrWhiteSpace(note))
+            {
+                t.Updates.Add(new ThreadUpdate { From = by, Text = note });
+            }
+
+            var removed = new List<string>();
+            var token = _state.Tokens.FirstOrDefault(x => x.Id == t.TokenId);
+            if (token is not null)
+            {
+                foreach (var (scope, thread) in token.ScopeThreads.ToList())
+                {
+                    if (thread == id)
+                    {
+                        token.ScopeThreads.Remove(scope);
+                        if (token.Scopes.Remove(scope))
+                        {
+                            removed.Add(scope);
+                        }
+                    }
+                }
+            }
+
+            // Anything still waiting in the thread is cancelled.
+            foreach (var p in _state.Proposals.Where(p => p.ThreadId == id && p.Status == ProposalStatus.Pending))
+            {
+                p.Status = ProposalStatus.Cancelled;
+                p.DecidedUtc = DateTime.UtcNow;
+                p.Note = "The thread was closed.";
+            }
+
+            Save();
+            return removed;
+        }
+    }
+
     // ---------------- Helpers ----------------
 
     public static string HashOf(string secret) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(secret)));
@@ -317,5 +429,7 @@ public class AccessStore
         public List<AgentToken> Tokens { get; set; } = new();
 
         public List<Proposal> Proposals { get; set; } = new();
+
+        public List<AgentThread> Threads { get; set; } = new();
     }
 }

@@ -47,6 +47,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public bool AllowCodeChanges { get; set; }
 
+    /// <summary>Allow proposals that delete things, shut the server down or disable a user (ChangePolicy.Destructive). Off by default.</summary>
+    public bool AllowDestructiveChanges { get; set; }
+
     /// <summary>Extra API paths that can never be proposed, one per line (prefix match, case-insensitive). Built-in blocks always apply.</summary>
     public string ExtraBlockedPaths { get; set; } = string.Empty;
 }

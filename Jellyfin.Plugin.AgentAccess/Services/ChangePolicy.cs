@@ -115,6 +115,39 @@ public static partial class ChangePolicy
         return null;
     }
 
+    /// <summary>
+    /// Says why a call destroys or shuts something down (deletes of any kind, shutting the server down, disabling a
+    /// user). Refused unless the administrator allowed destructive changes in Settings.
+    /// </summary>
+    public static string? Destructive(string method, string path, string body)
+    {
+        var p = Normalise(Split(path).Path);
+        if (method == "DELETE")
+        {
+            return "Deletes something (media, a library, a user, a device, a plugin or similar). This may not be undoable.";
+        }
+
+        if (p.StartsWith("/system/shutdown", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Shuts the server down. It won't come back by itself.";
+        }
+
+        if (p.Contains("/delete", StringComparison.OrdinalIgnoreCase) || p.Contains("/remove", StringComparison.OrdinalIgnoreCase) || p.Contains("/uninstall", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Removes or deletes something. This may not be undoable.";
+        }
+
+        if (p.StartsWith("/users", StringComparison.OrdinalIgnoreCase) && DisablesUser().IsMatch(body))
+        {
+            return "Disables a user account, locking that person out.";
+        }
+
+        return null;
+    }
+
+    [GeneratedRegex(@"(?i)""IsDisabled""\s*:\s*true")]
+    private static partial Regex DisablesUser();
+
     /// <summary>A warning for risky calls, shown in red on the approval card. Null for ordinary ones.</summary>
     public static string? Warn(string method, string path)
     {

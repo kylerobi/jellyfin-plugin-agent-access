@@ -16,8 +16,12 @@ namespace Jellyfin.Plugin.AgentAccess.Api;
 [AllowAnonymous]
 [ServiceFilter(typeof(AgentAuthFilter), Order = -3000)]
 [Produces("application/json")]
+[RequestSizeLimit(AgentApiController.MaxRequestBytes)]
 public class AgentApiController : ControllerBase
 {
+    /// <summary>Largest request an agent may send (a proposal's steps together).</summary>
+    public const long MaxRequestBytes = 1024 * 1024;
+
     private readonly ServerReader _reader;
     private readonly AccessStore _store;
     private readonly AuditLog _audit;
@@ -85,6 +89,7 @@ public class AgentApiController : ControllerBase
             "Several calls in one proposal: replace method/path/body with \"steps\": [ { \"description\": \"...\", \"method\": \"POST\", \"path\": \"...\", \"body\": { ... } }, ... ] (at most 10). They run in order and stop at the first failure.",
             "POST /AgentAccess/Api/ScopeRequests  { \"scope\": \"logs\", \"reason\": \"...\", \"hours\": 1 }",
             "GET /AgentAccess/Api/Proposals, GET /AgentAccess/Api/Proposals/{id}, DELETE /AgentAccess/Api/Proposals/{id} (cancel while pending)",
+            "Threads group one piece of work: POST /AgentAccess/Api/Threads { \"title\": \"...\", \"goal\": \"...\" }; then pass \"threadId\" in proposals and scope requests; POST /Threads/{id}/Updates { \"text\": \"...\" } to keep the administrator informed (their replies show in GET /Threads/{id}); POST /Threads/{id}/Close { \"text\": \"summary\" } when done. A scope granted for a thread ends when the thread closes.",
         },
         Rules = new[]
         {
@@ -236,6 +241,12 @@ public class AgentApiController : ControllerBase
             return BadRequest(new { error = "Give a reason: why this is needed, what problem it fixes or what task it is part of (at least a sentence)." });
         }
 
+        var (thread, threadError) = OpenThread(t, body.ThreadId);
+        if (threadError is not null)
+        {
+            return threadError;
+        }
+
         if (body.SensitiveInfo is null)
         {
             return BadRequest(new { error = "List the sensitive information this needs or touches in sensitiveInfo (user accounts, hidden settings, file paths, logs, personal data...), or send [] if there is none. The administrator sees it on the card." });
@@ -270,6 +281,12 @@ public class AgentApiController : ControllerBase
                 refusal = codeRisk + " Proposals like this are turned off (Agent Access → Settings).";
             }
 
+            var harm = refusal is null ? ChangePolicy.Destructive(method, path, json) : null;
+            if (refusal is null && harm is not null && !config.AllowDestructiveChanges)
+            {
+                refusal = harm + " Destructive proposals are turned off (Agent Access → Settings).";
+            }
+
             if (refusal is not null)
             {
                 _audit.Add(t.Name, t.Id, "propose", $"{method} {path}: refused ({refusal})", "denied", from);
@@ -298,13 +315,20 @@ public class AgentApiController : ControllerBase
                 Method = method,
                 Path = path,
                 Body = json,
-                Warning = codeRisk is not null ? "Runs new code or grants full control: " + codeRisk + " Read the whole body below before approving." : ChangePolicy.Warn(method, path),
+                Warning = codeRisk is not null ? "Runs new code or grants full control: " + codeRisk + " Read the whole body below before approving."
+                    : harm is not null ? "Destructive: " + harm
+                    : ChangePolicy.Warn(method, path),
             });
         }
 
         if (_store.PendingCount(t.Id) >= Math.Max(1, config.MaxPendingPerToken))
         {
             return StatusCode(429, new { error = "Too many proposals are waiting. Wait for the administrator, or cancel some." });
+        }
+
+        if (new[] { body.Title, body.Description, body.Reason }.Concat(body.SensitiveInfo).Concat(asked.Select(x => x.Description)).Any(Text.HadHidden))
+        {
+            noticed.Add("The agent's text contained invisible or direction-changing characters. They were removed, so what you see is what it says.");
         }
 
         var granted = t.Scopes.Where(kv => kv.Value is null || kv.Value > DateTime.UtcNow).Select(kv => kv.Key)
@@ -317,6 +341,7 @@ public class AgentApiController : ControllerBase
         var p = new Proposal
         {
             Kind = ProposalKind.Change,
+            ThreadId = thread?.Id,
             TokenId = t.Id,
             TokenName = t.Name,
             Title = Clip(body.Title, 200),
@@ -337,6 +362,135 @@ public class AgentApiController : ControllerBase
         _audit.Add(t.Name, t.Id, "propose", $"{what}: {p.Title}", "info", from);
         return Ok(ForAgent(p));
     }
+
+    // ---------------- Threads ----------------
+
+    [HttpGet("Threads")]
+    [AgentScope]
+    public object MyThreads() => _store.Threads(Token.Id).Take(100).Select(x => ThreadForAgent(x, false));
+
+    [HttpGet("Threads/{id}")]
+    [AgentScope]
+    public IActionResult MyThread([FromRoute] Guid id)
+    {
+        var x = _store.Thread(id);
+        return x is null || x.TokenId != Token.Id ? NotFound(new { error = "No such thread." }) : Ok(ThreadForAgent(x, true));
+    }
+
+    [HttpPost("Threads")]
+    [AgentScope]
+    public IActionResult StartThread([FromBody] ThreadBody body)
+    {
+        var t = Token;
+        var title = Clip(body.Title, 120);
+        var goal = Clip(body.Goal, 4000);
+        if (title.Length < 3)
+        {
+            return BadRequest(new { error = "Give the thread a short title, such as \"Fix slow HEVC transcoding\"." });
+        }
+
+        if (goal.Length < 20)
+        {
+            return BadRequest(new { error = "Give the goal: what this piece of work is for, in at least a sentence." });
+        }
+
+        if (_store.OpenThreadCount(t.Id) >= 20)
+        {
+            return StatusCode(429, new { error = "20 threads are already open. Close finished ones first." });
+        }
+
+        var thread = new AgentThread { TokenId = t.Id, TokenName = t.Name, Title = title, Goal = goal };
+        _store.AddThread(thread);
+        _audit.Add(t.Name, t.Id, "start-thread", title, "info", AgentAuthFilter.ClientAddress(HttpContext));
+        return Ok(ThreadForAgent(thread, true));
+    }
+
+    [HttpPost("Threads/{id}/Updates")]
+    [AgentScope]
+    public IActionResult PostUpdate([FromRoute] Guid id, [FromBody] ThreadUpdateBody body)
+    {
+        var t = Token;
+        var text = Clip(body.Text, 4000);
+        if (text.Length == 0)
+        {
+            return BadRequest(new { error = "Write the update in text." });
+        }
+
+        var x = _store.Thread(id);
+        if (x is null || x.TokenId != t.Id)
+        {
+            return NotFound(new { error = "No such thread." });
+        }
+
+        if (x.Status != ThreadStatus.Open)
+        {
+            return Conflict(new { error = "This thread is closed. Start a new one." });
+        }
+
+        // Keeps a flood of updates from burying the administrator's view.
+        if (x.Updates.Count(u => u.From == "agent" && u.Utc > DateTime.UtcNow.AddHours(-1)) >= 30)
+        {
+            return StatusCode(429, new { error = "At most 30 updates an hour per thread." });
+        }
+
+        var updated = _store.UpdateThread(id, y =>
+        {
+            y.Updates.Add(new ThreadUpdate { From = "agent", Text = text });
+            return true;
+        });
+        return Ok(ThreadForAgent(updated!, true));
+    }
+
+    [HttpPost("Threads/{id}/Close")]
+    [AgentScope]
+    public IActionResult CloseMyThread([FromRoute] Guid id, [FromBody] ThreadUpdateBody? body)
+    {
+        var t = Token;
+        var x = _store.Thread(id);
+        if (x is null || x.TokenId != t.Id)
+        {
+            return NotFound(new { error = "No such thread." });
+        }
+
+        var removed = _store.CloseThread(id, "agent", Clip(body?.Text, 4000));
+        if (removed is null)
+        {
+            return Conflict(new { error = "This thread is already closed." });
+        }
+
+        _audit.Add(t.Name, t.Id, "close-thread", x.Title + (removed.Count > 0 ? "; ended scopes " + string.Join(", ", removed) : string.Empty), "info", AgentAuthFilter.ClientAddress(HttpContext));
+        return Ok(ThreadForAgent(_store.Thread(id)!, true));
+    }
+
+    private (AgentThread? Thread, IActionResult? Error) OpenThread(AgentToken t, Guid? id)
+    {
+        if (id is null)
+        {
+            return (null, null);
+        }
+
+        var x = _store.Thread(id.Value);
+        if (x is null || x.TokenId != t.Id)
+        {
+            return (null, NotFound(new { error = "No such thread." }));
+        }
+
+        return x.Status == ThreadStatus.Open ? (x, null) : (null, Conflict(new { error = "That thread is closed. Start a new one." }));
+    }
+
+    private object ThreadForAgent(AgentThread x, bool full) => new
+    {
+        x.Id,
+        x.Title,
+        x.Goal,
+        Status = x.Status.ToString(),
+        x.CreatedUtc,
+        x.UpdatedUtc,
+        x.ClosedUtc,
+        Updates = full ? x.Updates.Select(u => new { u.Utc, From = u.From == "agent" ? "agent" : "administrator", u.Text }) : null,
+        Proposals = full ? _store.Proposals(x.TokenId).Where(p => p.ThreadId == x.Id).Select(p => new { p.Id, Kind = p.Kind.ToString(), p.Title, Status = p.Status.ToString(), p.Note }) : null,
+        ScopesForThread = _store.Token(x.TokenId)?.ScopeThreads.Where(kv => kv.Value == x.Id).Select(kv => kv.Key),
+    };
 
     [HttpPost("ScopeRequests")]
     [AgentScope]
@@ -360,6 +514,12 @@ public class AgentApiController : ControllerBase
             return BadRequest(new { error = "Give a reason: what you need to read and why, in at least a sentence. The administrator sees it on the card." });
         }
 
+        var (thread, threadError) = OpenThread(t, body.ThreadId);
+        if (threadError is not null)
+        {
+            return threadError;
+        }
+
         if (_store.Proposals(t.Id).Any(p => p.Kind == ProposalKind.Scope && p.Status == ProposalStatus.Pending && p.Scope == scope.Key))
         {
             return Conflict(new { error = "That scope has already been asked for and is waiting." });
@@ -373,6 +533,7 @@ public class AgentApiController : ControllerBase
         var p = new Proposal
         {
             Kind = ProposalKind.Scope,
+            ThreadId = thread?.Id,
             TokenId = t.Id,
             TokenName = t.Name,
             Scope = scope.Key,
@@ -389,6 +550,7 @@ public class AgentApiController : ControllerBase
     private static object ForAgent(Proposal p) => new
     {
         p.Id,
+        p.ThreadId,
         Kind = p.Kind.ToString(),
         Status = p.Status.ToString(),
         p.Title,
@@ -412,11 +574,7 @@ public class AgentApiController : ControllerBase
     private ContentResult Json(System.Text.Json.Nodes.JsonNode? node) =>
         Content(node?.ToJsonString() ?? "null", "application/json; charset=utf-8");
 
-    private static string Clip(string? s, int max)
-    {
-        s = (s ?? string.Empty).Trim();
-        return s.Length <= max ? s : s[..max];
-    }
+    private static string Clip(string? s, int max) => Text.Clean(s, max);
 
     public class ProposalBody
     {
@@ -430,6 +588,8 @@ public class AgentApiController : ControllerBase
         public List<string>? SensitiveInfo { get; set; }
 
         public List<StepBody>? Steps { get; set; }
+
+        public Guid? ThreadId { get; set; }
 
         public string? Method { get; set; }
 
@@ -449,6 +609,18 @@ public class AgentApiController : ControllerBase
         public JsonElement? Body { get; set; }
     }
 
+    public class ThreadBody
+    {
+        public string? Title { get; set; }
+
+        public string? Goal { get; set; }
+    }
+
+    public class ThreadUpdateBody
+    {
+        public string? Text { get; set; }
+    }
+
     public class ScopeRequestBody
     {
         [Required]
@@ -458,5 +630,8 @@ public class AgentApiController : ControllerBase
 
         /// <summary>How long, in hours. 0 = until the token expires. Default 1.</summary>
         public int? Hours { get; set; }
+
+        /// <summary>Ask for it for one thread only: it ends when the thread is closed.</summary>
+        public Guid? ThreadId { get; set; }
     }
 }

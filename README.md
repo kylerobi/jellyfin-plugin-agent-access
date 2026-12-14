@@ -28,6 +28,22 @@ manage it without an administrator API key.
   administrator are refused unless you allow them in **Settings**. When allowed, they carry a red warning and show the whole
   body, because approving one by mistake would run code on the server or in every user's browser.
 
+- **Destructive changes are off by default.** Deleting anything (media, libraries, users, devices, plugins), shutting the
+  server down or disabling a user is refused unless you allow it in **Settings**, and then carries a red warning.
+- **Requests are checked before they're read.** The token, address, rate limit and scope are checked before the request
+  body is parsed, requests are limited to 1 MB, and invisible or direction-changing characters are stripped from
+  everything an agent writes, so an approval card can't be made to read differently from what it does (the card says
+  when this happened).
+
+## Threads
+
+A token is like a project; threads are the pieces of work in it. An agent starts a thread with a title and a goal, posts
+progress updates to it, and links its proposals and scope requests to it. The **Threads** tab shows each open thread as a
+timeline of the agent's updates, your replies and its proposals, with a box to reply and a **Close thread** button.
+
+Closing a thread (you or the agent) cancels anything still waiting in it and ends any read access that was granted for
+that thread only, so access asked for one task doesn't outlive it.
+
 ## Waiting badge
 
 Administrators see how many proposals are waiting as a small numbered badge on their avatar, and as an
@@ -112,6 +128,7 @@ everything.
 | `GET /Config/Server`, `GET /Config/Server/Keys`, `GET /Config/Server/{key}`, `GET /Config/Plugins/{id}` (only plugins ticked in Settings) | Settings |
 | `POST /Proposals`, `GET /Proposals`, `GET /Proposals/{id}`, `DELETE /Proposals/{id}` | can propose changes |
 | `POST /ScopeRequests` | any token |
+| `GET /Threads`, `GET /Threads/{id}`, `POST /Threads`, `POST /Threads/{id}/Updates`, `POST /Threads/{id}/Close` | any token |
 
 A proposal is a Jellyfin API call. `description` (what it runs), `reason` (why) and `sensitiveInfo` (sensitive
 information it needs or touches, or `[]` for none) are required:
@@ -152,6 +169,18 @@ settings stay empty.
 To change settings, send the whole object read from `Config` with your edits. Any `__REDACTED...__` value keeps its
 current value when the change runs. The result of an approved call (status and the start of the response, redacted) is
 returned by `GET /Proposals/{id}`.
+
+Threads:
+
+```json
+POST /Threads                 { "title": "Fix slow library scans", "goal": "Scans take over an hour; find out why and fix it." }
+POST /Threads/{id}/Updates    { "text": "Reading the last scan in the logs to see which step is slow." }
+POST /Threads/{id}/Close      { "text": "Found it: a broken folder in one library." }
+GET  /Threads, GET /Threads/{id}   (updates, including the administrator's replies, and the thread's proposals)
+```
+
+Add `"threadId"` to a proposal or scope request to file it under a thread. A scope granted for a thread ends when the
+thread is closed.
 
 To ask for a scope:
 

@@ -27,6 +27,11 @@
                 #AgentAccessPage .aa-reason { margin: .6em 0; white-space: pre-wrap; overflow-wrap: anywhere; }
                 #AgentAccessPage .aa-warnbox { margin: .6em 0; padding: .5em .8em; border-radius: var(--aa-round); background: rgba(217,83,79,.15); border: 1px solid var(--aa-bad); }
                 #AgentAccessPage .aa-sec { margin: .5em 0; }
+                #AgentAccessPage .aa-tl { list-style: none; margin: .6em 0; padding: 0; }
+                #AgentAccessPage .aa-tl li { margin: .35em 0; padding: .35em .6em; border-radius: var(--aa-round); background: rgba(255,255,255,.04); white-space: pre-wrap; }
+                #AgentAccessPage .aa-tl li.aa-admin { background: rgba(0,164,220,.10); }
+                #AgentAccessPage .aa-tl li.aa-prop { background: transparent; border: 1px dashed rgba(255,255,255,.15); }
+                #AgentAccessPage .aa-threadtag { display: inline-block; font-size: .8em; padding: .05em .6em; border-radius: 1em; background: rgba(255,255,255,.1); margin-left: .4em; }
                 #AgentAccessPage .aa-sec-h { font-size: .78em; text-transform: uppercase; letter-spacing: .06em; opacity: .7; margin-bottom: .15em; }
                 #AgentAccessPage .aa-sensbox { margin: .7em 0; padding: .55em .8em; border-radius: var(--aa-round); background: rgba(224,160,48,.10); border: 1px solid var(--aa-warn); }
                 #AgentAccessPage .aa-sensbox ul { margin: .2em 0 .2em 1.2em; padding: 0; }
@@ -84,6 +89,7 @@
 
             <div class="aa-tabs" id="Tabs">
                 <button is="emby-button" type="button" class="raised emby-button aa-on" data-tab="waiting"><span>Waiting for you<span class="aa-badge" id="PendingBadge"></span></span></button>
+                <button is="emby-button" type="button" class="raised emby-button" data-tab="threads"><span>Threads<span class="aa-badge" id="ThreadBadge"></span></span></button>
                 <button is="emby-button" type="button" class="raised emby-button" data-tab="tokens"><span>Tokens</span></button>
                 <button is="emby-button" type="button" class="raised emby-button" data-tab="history"><span>History</span></button>
                 <button is="emby-button" type="button" class="raised emby-button" data-tab="audit"><span>Audit log</span></button>
@@ -98,6 +104,12 @@
             </div>
 
             <!-- ============ Tokens ============ -->
+            <div class="aa-tab" data-tab="threads">
+                <div class="fieldDescription" style="margin-bottom:.8em">Each thread is one piece of work a token is doing: its goal, the updates it posts, your replies, and the proposals made for it. Closing a thread cancels anything still waiting in it and ends any read access you allowed just for it.</div>
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="ShowClosedThreads" /><span>Show closed threads</span></label>
+                <div id="ThreadList"></div>
+            </div>
+
             <div class="aa-tab" data-tab="tokens">
                 <div class="aa-btns" style="margin:0 0 1em"><button is="emby-button" type="button" class="raised button-submit emby-button" id="NewTokenBtn"><span>New token</span></button></div>
                 <div id="SecretBox"></div>
@@ -166,6 +178,8 @@
                     </div>
                     <div style="margin:1.2em 0 1.5em"><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="SetCode" data-key="AllowCodeChanges" /><span>Allow proposals that install plugins, add plugin repositories, change scripts, CSS or HTML that the web client loads, or make someone an administrator</span></label>
                     <div class="fieldDescription">Off is safest: approving one of these by mistake would run code on the server or in every user's browser. When on, they always come with a red warning and the whole body shown.</div></div>
+                    <div style="margin:0 0 1.5em"><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="SetHarm" data-key="AllowDestructiveChanges" /><span>Allow proposals that delete things (media, libraries, users, devices, plugins), shut the server down or disable a user</span></label>
+                    <div class="fieldDescription">Off is safest. When on, they come with a red "Destructive" warning.</div></div>
                     <div class="aa-field"><label for="SetBlocked">Also never allow proposals to these API paths</label><textarea id="SetBlocked" data-key="ExtraBlockedPaths" placeholder="/Library/VirtualFolders&#10;/System/Shutdown"></textarea><div class="fieldDescription">One per line, matched from the start of the path. Sign-in, passwords, API keys, first-run setup, backups and Agent Access itself are always blocked.</div></div>
                     <div class="aa-btns"><button is="emby-button" type="submit" class="raised button-submit block emby-button"><span>Save</span></button></div>
                     <div class="aa-msg" id="SettingsMsg"></div>
@@ -229,7 +243,8 @@
 
             // ---------------- Overview ----------------
             function load() {
-                return Promise.all([api('GET', 'Overview'), api('GET', 'Proposals')]).then(function (r) {
+                return Promise.all([api('GET', 'Overview'), api('GET', 'Proposals'), api('GET', 'Threads').catch(function () { return []; })]).then(function (r) {
+                    state.threads = r[2] || [];
                     var o = r[0];
                     state.paused = !!pick(o, 'Paused');
                     state.scopes = pick(o, 'Scopes') || [];
@@ -240,6 +255,7 @@
                     state.proposals = r[1] || [];
                     renderStatus();
                     renderPending();
+                    renderThreads();
                     renderHistory();
                     renderTokens();
                     renderAuditTokens();
@@ -362,12 +378,13 @@
                 var id = pick(p, 'Id');
                 var isScope = pick(p, 'Kind') === 'Scope';
                 var html = '<h3>' + esc(pick(p, 'Title')) + '</h3>' +
-                    '<div class="aa-meta">From token <b>' + esc(pick(p, 'TokenName')) + '</b> · ' + esc(when(pick(p, 'CreatedUtc'))) + ' · expires ' + esc(when(pick(p, 'ExpiresUtc'))) + '</div>';
+                    '<div class="aa-meta">From token <b>' + esc(pick(p, 'TokenName')) + '</b>' + threadTag(p) + ' · ' + esc(when(pick(p, 'CreatedUtc'))) + ' · expires ' + esc(when(pick(p, 'ExpiresUtc'))) + '</div>';
                 if (!isScope && pick(p, 'Description')) { html += section('What it runs', pick(p, 'Description')); }
                 if (pick(p, 'Reason')) { html += section('Why', pick(p, 'Reason')); }
                 if (isScope) {
                     var s = state.scopes.filter(function (x) { return pick(x, 'Key') === pick(p, 'Scope'); })[0];
                     html += '<div class="aa-cautionbox">' + esc(s ? pick(s, 'Description') : pick(p, 'Scope')) + '</div>';
+                    if (pick(p, 'ThreadId')) { html += '<div class="aa-meta">Asked for one thread: it ends when that thread is closed, or at the time you pick, whichever comes first.</div>'; }
                     var h = pick(p, 'Hours');
                     html += '<div class="aa-btns"><select class="aa-hours">' +
                         [[1, '1 hour'], [4, '4 hours'], [24, '24 hours'], [168, '7 days'], [0, 'Until the token expires']].map(function (o) {
@@ -511,6 +528,60 @@
                 });
             }
 
+            // ---------------- Threads ----------------
+            function threadById(id) { return (state.threads || []).filter(function (t) { return pick(t, 'Id') === id; })[0]; }
+            function threadTag(p) {
+                var t = pick(p, 'ThreadId') ? threadById(pick(p, 'ThreadId')) : null;
+                return t ? '<span class="aa-threadtag">Thread: ' + esc(pick(t, 'Title')) + '</span>' : '';
+            }
+
+            function renderThreads() {
+                var list = (state.threads || []).filter(function (t) { return $('ShowClosedThreads').checked || pick(t, 'Status') === 'Open'; });
+                var open = (state.threads || []).filter(function (t) { return pick(t, 'Status') === 'Open'; }).length;
+                $('ThreadBadge').textContent = open ? String(open) : '';
+                var box = $('ThreadList');
+                if (!list.length) { box.innerHTML = '<div class="aa-empty">No ' + ($('ShowClosedThreads').checked ? '' : 'open ') + 'threads.</div>'; return; }
+                box.innerHTML = '';
+                list.forEach(function (t) {
+                    var id = pick(t, 'Id');
+                    var isOpen = pick(t, 'Status') === 'Open';
+                    var items = (pick(t, 'Updates') || []).map(function (u) {
+                        var from = pick(u, 'From');
+                        var admin = from !== 'agent';
+                        return { at: pick(u, 'Utc'), html: '<li class="' + (admin ? 'aa-admin' : '') + '"><div class="aa-meta">' + esc(admin ? 'You (' + from.replace(/^admin:/, '') + ')' : 'Agent') + ' · ' + esc(when(pick(u, 'Utc'))) + '</div>' + esc(pick(u, 'Text')) + '</li>' };
+                    });
+                    state.proposals.filter(function (p) { return pick(p, 'ThreadId') === id; }).forEach(function (p) {
+                        var st = pick(p, 'Status');
+                        items.push({ at: pick(p, 'CreatedUtc'), html: '<li class="aa-prop"><span class="aa-pill ' + esc(st) + '">' + esc(st) + '</span>' + esc(pick(p, 'Kind') === 'Scope' ? 'Asked: ' + pick(p, 'Title') : 'Proposal: ' + pick(p, 'Title')) + ' <span class="aa-meta">· ' + esc(when(pick(p, 'CreatedUtc'))) + '</span></li>' });
+                    });
+                    items.sort(function (a, b) { return new Date(a.at) - new Date(b.at); });
+                    var card = document.createElement('div');
+                    card.className = 'aa-card';
+                    card.innerHTML = '<h3><span class="aa-pill ' + (isOpen ? 'Pending' : 'Done') + '">' + (isOpen ? 'Open' : 'Closed') + '</span>' + esc(pick(t, 'Title')) + '</h3>' +
+                        '<div class="aa-meta">Token <b>' + esc(pick(t, 'TokenName')) + '</b> · started ' + esc(when(pick(t, 'CreatedUtc'))) +
+                        (pick(t, 'ClosedUtc') ? ' · closed ' + esc(when(pick(t, 'ClosedUtc'))) + ' by ' + esc(String(pick(t, 'ClosedBy') || '').replace(/^admin:/, '')) : '') + '</div>' +
+                        section('Goal', pick(t, 'Goal')) +
+                        (items.length ? '<ul class="aa-tl">' + items.map(function (i) { return i.html; }).join('') + '</ul>' : '<div class="aa-meta">No updates yet.</div>') +
+                        (isOpen ? '<div class="aa-btns"><input type="text" class="aa-note aa-reply" maxlength="4000" placeholder="Reply to the agent" />' +
+                            '<button is="emby-button" type="button" class="raised emby-button aa-send"><span>Send</span></button>' +
+                            '<button is="emby-button" type="button" class="raised emby-button aa-close"><span>Close thread</span></button></div><div class="aa-msg"></div>' : '');
+                    if (isOpen) {
+                        var msg = card.querySelector('.aa-msg');
+                        card.querySelector('.aa-send').addEventListener('click', function () {
+                            var text = card.querySelector('.aa-reply').value;
+                            if (!text.trim()) { return; }
+                            api('POST', 'Threads/' + id + '/Updates', { Note: text }).then(load, function (e) { msg.textContent = e.message; msg.className = 'aa-msg aa-err'; });
+                        });
+                        card.querySelector('.aa-close').addEventListener('click', function () {
+                            if (!window.confirm('Close this thread? Anything still waiting in it is cancelled, and read access allowed just for it ends.')) { return; }
+                            api('POST', 'Threads/' + id + '/Close', { Note: card.querySelector('.aa-reply').value }).then(load, function (e) { msg.textContent = e.message; msg.className = 'aa-msg aa-err'; });
+                        });
+                    }
+                    box.appendChild(card);
+                });
+            }
+            $('ShowClosedThreads').addEventListener('change', renderThreads);
+
             // ---------------- History ----------------
             function renderHistory() {
                 var list = state.proposals.filter(function (p) { return pick(p, 'Status') !== 'Pending'; });
@@ -527,7 +598,7 @@
                         ((pick(p, 'SensitiveInfo') || []).length ? '<details><summary>Sensitive information it needed</summary><div class="aa-reason">' + (pick(p, 'SensitiveInfo') || []).map(esc).join('<br>') + '</div></details>' : '');
                     var result = pick(p, 'Result');
                     return '<div class="aa-card"><h3><span class="aa-pill ' + esc(st) + '">' + esc(st === 'Running' ? 'Approved, no result' : st) + '</span>' + esc(pick(p, 'Title')) + '</h3>' +
-                        '<div class="aa-meta">Token <b>' + esc(pick(p, 'TokenName')) + '</b> · asked ' + esc(when(pick(p, 'CreatedUtc'))) +
+                        '<div class="aa-meta">Token <b>' + esc(pick(p, 'TokenName')) + '</b>' + threadTag(p) + ' · asked ' + esc(when(pick(p, 'CreatedUtc'))) +
                         (pick(p, 'DecidedUtc') ? ' · decided ' + esc(when(pick(p, 'DecidedUtc'))) : '') + (pick(p, 'DecidedBy') ? ' by ' + esc(pick(p, 'DecidedBy')) : '') +
                         (pick(p, 'ResultStatus') != null ? ' · answer ' + esc(pick(p, 'ResultStatus')) : '') + '</div>' + detail +
                         (pick(p, 'Note') ? '<div class="aa-reason">Note: ' + esc(pick(p, 'Note')) + '</div>' : '') +

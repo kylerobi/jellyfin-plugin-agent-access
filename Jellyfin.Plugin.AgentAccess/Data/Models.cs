@@ -20,6 +20,9 @@ public class AgentToken
 
     public bool CanPropose { get; set; } = true;
 
+    /// <summary>Scope key -> thread it was granted for. Closing that thread ends the grant.</summary>
+    public Dictionary<string, Guid> ScopeThreads { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Addresses or CIDR ranges the token may be used from. Empty = anywhere.</summary>
     public List<string> AllowedNetworks { get; set; } = new();
 
@@ -83,6 +86,9 @@ public class Proposal
 
     public ProposalKind Kind { get; set; }
 
+    /// <summary>The thread this belongs to, if any.</summary>
+    public Guid? ThreadId { get; set; }
+
     public Guid TokenId { get; set; }
 
     public string TokenName { get; set; } = string.Empty;
@@ -145,6 +151,53 @@ public class Proposal
     public string? Result { get; set; }
 
     public DateTime? FinishedUtc { get; set; }
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum ThreadStatus
+{
+    Open,
+    Closed,
+}
+
+/// <summary>
+/// One piece of work under a token, like a thread in a project: a title and goal, progress updates both ways, and the
+/// proposals and scope requests made for it. Closing it ends any scope that was granted for it.
+/// </summary>
+public class AgentThread
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    public Guid TokenId { get; set; }
+
+    public string TokenName { get; set; } = string.Empty;
+
+    public string Title { get; set; } = string.Empty;
+
+    /// <summary>What the work is for, written by the agent.</summary>
+    public string Goal { get; set; } = string.Empty;
+
+    public ThreadStatus Status { get; set; } = ThreadStatus.Open;
+
+    public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
+
+    public DateTime UpdatedUtc { get; set; } = DateTime.UtcNow;
+
+    public DateTime? ClosedUtc { get; set; }
+
+    public string? ClosedBy { get; set; }
+
+    public List<ThreadUpdate> Updates { get; set; } = new();
+}
+
+public class ThreadUpdate
+{
+    public DateTime Utc { get; set; } = DateTime.UtcNow;
+
+    /// <summary>"agent" or "admin:&lt;name&gt;".</summary>
+    public string From { get; set; } = string.Empty;
+
+    public string Text { get; set; } = string.Empty;
 }
 
 public class ProposalStep

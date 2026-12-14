@@ -134,6 +134,10 @@ public class AdminController : ControllerBase
             }
 
             t.Scopes = Grants(body.Scopes, t.ExpiresUtc, t.Scopes);
+            foreach (var k in t.ScopeThreads.Keys.Where(k => !t.Scopes.ContainsKey(k)).ToList())
+            {
+                t.ScopeThreads.Remove(k);
+            }
         });
         if (updated is null)
         {
@@ -247,7 +251,19 @@ public class AdminController : ControllerBase
                 return Conflict(new { error = "This proposal was already decided." });
             }
 
-            _store.UpdateToken(token.Id, t => t.Scopes[p.Scope] = until);
+            var thread = p.ThreadId is { } tid ? _store.Thread(tid) : null;
+            _store.UpdateToken(token.Id, t =>
+            {
+                t.Scopes[p.Scope] = until;
+                if (thread is { Status: ThreadStatus.Open })
+                {
+                    t.ScopeThreads[p.Scope] = thread.Id; // ends when the thread is closed
+                }
+                else
+                {
+                    t.ScopeThreads.Remove(p.Scope);
+                }
+            });
             _audit.Add(Actor, token.Id, "grant-scope", $"{p.Scope} for {token.Name} {(until is null ? "until the token expires" : "until " + until.Value.ToString("u", System.Globalization.CultureInfo.InvariantCulture))}", "info", From);
             return Ok(done);
         }
@@ -272,6 +288,11 @@ public class AdminController : ControllerBase
             if (refusal is null && !Config.AllowCodeChanges && _reader.CodeRisk(step.Method, step.Path, step.Body) is { } risk)
             {
                 refusal = risk + " Proposals like this are turned off in Settings.";
+            }
+
+            if (refusal is null && !Config.AllowDestructiveChanges && ChangePolicy.Destructive(step.Method, step.Path, step.Body) is { } harm)
+            {
+                refusal = harm + " Destructive proposals are turned off in Settings.";
             }
 
             if (refusal is not null)
@@ -347,6 +368,48 @@ public class AdminController : ControllerBase
         var n = _store.ClearHistory();
         _audit.Add(Actor, null, "clear-history", $"{n} decided proposal(s) removed", "info", From);
         return new { Removed = n };
+    }
+
+    // ---------------- Threads ----------------
+
+    [HttpGet("Threads")]
+    public object Threads() => _store.Threads().Take(300);
+
+    [HttpPost("Threads/{id}/Updates")]
+    public IActionResult ThreadReply([FromRoute] Guid id, [FromBody] RejectBody body)
+    {
+        var text = Text.Clean(body?.Note, 4000);
+        if (text.Length == 0)
+        {
+            return BadRequest(new { error = "Write a message." });
+        }
+
+        var t = _store.UpdateThread(id, x =>
+        {
+            x.Updates.Add(new ThreadUpdate { From = Actor, Text = text });
+            return true;
+        });
+        if (t is null)
+        {
+            return NotFound(new { error = "No such thread." });
+        }
+
+        _audit.Add(Actor, t.TokenId, "thread-reply", t.Title, "info", From);
+        return Ok(t);
+    }
+
+    [HttpPost("Threads/{id}/Close")]
+    public IActionResult CloseThread([FromRoute] Guid id, [FromBody] RejectBody? body)
+    {
+        var removed = _store.CloseThread(id, Actor, Text.Clean(body?.Note, 4000));
+        if (removed is null)
+        {
+            return Conflict(new { error = "This thread isn't open." });
+        }
+
+        var t = _store.Thread(id)!;
+        _audit.Add(Actor, t.TokenId, "close-thread", t.Title + (removed.Count > 0 ? "; ended scopes " + string.Join(", ", removed) : string.Empty), "info", From);
+        return Ok(t);
     }
 
     // ---------------- Audit ----------------

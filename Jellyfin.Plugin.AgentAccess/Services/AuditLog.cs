@@ -50,7 +50,7 @@ public sealed class AuditLog : IDisposable
     }
 
     public void Add(string actor, Guid? tokenId, string action, string detail, string outcome, string? from) =>
-        Add(new AuditEntry { Actor = actor, TokenId = tokenId, Action = action, Detail = detail, Outcome = outcome, From = from });
+        Add(new AuditEntry { Actor = Text.Clean(actor, 200), TokenId = tokenId, Action = Text.Clean(action, 500), Detail = Text.Clean(detail, 2000), Outcome = outcome, From = from });
 
     /// <summary>Newest first.</summary>
     public List<AuditEntry> Query(Guid? tokenId, string? outcome, int skip, int take, out int total)

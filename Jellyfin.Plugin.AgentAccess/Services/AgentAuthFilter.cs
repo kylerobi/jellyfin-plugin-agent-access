@@ -25,8 +25,10 @@ public sealed class AgentScopeAttribute : Attribute
 /// <summary>
 /// Checks the agent token on every agent endpoint: kill switch, lockouts, expiry, revocation, allowed networks, rate
 /// limit and scope, then records the request in the audit log. Jellyfin's own sign-in isn't used or accepted here.
+/// The checks run as an authorization filter, before the request body is read, so nothing an unknown caller sends is
+/// parsed.
 /// </summary>
-public class AgentAuthFilter : IAsyncActionFilter
+public class AgentAuthFilter : IAsyncAuthorizationFilter, IAsyncActionFilter
 {
     public const string HeaderName = "X-Agent-Token";
     private const string TokenItem = "AgentAccess.Token";
@@ -86,7 +88,13 @@ public class AgentAuthFilter : IAsyncActionFilter
         return false;
     }
 
-    public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
+    public Task OnAuthorizationAsync(AuthorizationFilterContext context)
+    {
+        Check(context);
+        return Task.CompletedTask;
+    }
+
+    private void Check(AuthorizationFilterContext context)
     {
         var http = context.HttpContext;
         http.Response.Headers.CacheControl = "no-store";
@@ -174,9 +182,28 @@ public class AgentAuthFilter : IAsyncActionFilter
             return;
         }
 
+        if (http.Request.ContentLength > Api.AgentApiController.MaxRequestBytes)
+        {
+            _audit.Add(token.Name, token.Id, action, "Request too large", "denied", from);
+            context.Result = Error(413, "Request too large (1 MB at most).");
+            return;
+        }
+
         http.Items[TokenItem] = token;
         _store.Touch(token.Id, from);
+    }
 
+    public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
+    {
+        var http = context.HttpContext;
+        if (http.Items[TokenItem] is not AgentToken token)
+        {
+            context.Result = Error(401, $"Send your token in the {HeaderName} header.");
+            return;
+        }
+
+        var action = http.Request.Method + " " + http.Request.Path.Value;
+        var from = ClientAddress(http);
         var executed = await next().ConfigureAwait(false);
         var code = executed.Exception is not null && !executed.ExceptionHandled
             ? 500
