@@ -416,6 +416,30 @@ public class AdminController : ControllerBase
         return Ok(t);
     }
 
+    [HttpPost("Threads/{id}/Move")]
+    public IActionResult MoveThread([FromRoute] Guid id, [FromBody] MoveBody body)
+    {
+        var to = _store.Token(body.TokenId);
+        if (to is null || !to.Active)
+        {
+            return BadRequest(new { error = "Pick an active token to move the thread to." });
+        }
+
+        if (_store.OpenThreadCount(to.Id) >= 20)
+        {
+            return Conflict(new { error = "That token already has 20 open threads." });
+        }
+
+        var t = _store.MoveThread(id, to, Actor);
+        if (t is null)
+        {
+            return Conflict(new { error = "Only an open thread can be moved, to a different token." });
+        }
+
+        _audit.Add(Actor, to.Id, "move-thread", $"{t.Title} -> {to.Name}", "info", From);
+        return Ok(t);
+    }
+
     [HttpPost("Threads/{id}/Close")]
     public IActionResult CloseThread([FromRoute] Guid id, [FromBody] RejectBody? body)
     {
@@ -522,6 +546,11 @@ public class AdminController : ControllerBase
         t.LastUsedFrom,
         t.Active,
     };
+
+    public class MoveBody
+    {
+        public Guid TokenId { get; set; }
+    }
 
     public class PauseBody
     {

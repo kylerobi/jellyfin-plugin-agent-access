@@ -537,6 +537,13 @@
                 return t ? '<span class="aa-threadtag">Thread: ' + esc(pick(t, 'Title')) + '</span>' : '';
             }
 
+            function tokenOf(t) { return state.tokens.filter(function (x) { return pick(x, 'Id') === pick(t, 'TokenId'); })[0]; }
+            function ownerGone(t) { var o = tokenOf(t); return !o || !pick(o, 'Active'); }
+            // Other tokens that can take the thread over.
+            function moveTargets(t) {
+                return state.tokens.filter(function (x) { return pick(x, 'Active') && pick(x, 'Id') !== pick(t, 'TokenId'); });
+            }
+
             function renderThreads() {
                 var list = (state.threads || []).filter(function (t) { return $('ShowClosedThreads').checked || pick(t, 'Status') === 'Open'; });
                 var open = (state.threads || []).filter(function (t) { return pick(t, 'Status') === 'Open'; }).length;
@@ -564,6 +571,9 @@
                         (pick(t, 'ClosedUtc') ? ' · closed ' + esc(when(pick(t, 'ClosedUtc'))) + ' by ' + esc(String(pick(t, 'ClosedBy') || '').replace(/^admin:/, '')) : '') + '</div>' +
                         section('Goal', pick(t, 'Goal')) +
                         (items.length ? '<ul class="aa-tl">' + items.map(function (i) { return i.html; }).join('') + '</ul>' : '<div class="aa-meta">No updates yet.</div>') +
+                        (isOpen && moveTargets(t).length ? '<div class="aa-btns">' + (ownerGone(t) ? '<span class="aa-meta">Its token is revoked or expired. Move the thread to another token to carry on.</span>' : '') +
+                            '<select class="aa-move">' + moveTargets(t).map(function (x) { return '<option value="' + esc(pick(x, 'Id')) + '">' + esc(pick(x, 'Name')) + '</option>'; }).join('') + '</select>' +
+                            '<button is="emby-button" type="button" class="raised emby-button aa-movebtn"><span>Move to this token</span></button></div>' : '') +
                         (isOpen ? '<div class="aa-btns"><input type="text" class="aa-note aa-reply" maxlength="4000" placeholder="Reply to the agent" />' +
                             '<button is="emby-button" type="button" class="raised emby-button aa-send"><span>Send</span></button>' +
                             '<button is="emby-button" type="button" class="raised emby-button aa-close"><span>Close thread</span></button></div><div class="aa-msg"></div>' : '');
@@ -574,6 +584,12 @@
                             if (!text.trim()) { return; }
                             api('POST', 'Threads/' + id + '/Updates', { Note: text }).then(load, function (e) { msg.textContent = e.message; msg.className = 'aa-msg aa-err'; });
                         });
+                        var mv = card.querySelector('.aa-movebtn');
+                        if (mv) {
+                            mv.addEventListener('click', function () {
+                                api('POST', 'Threads/' + id + '/Move', { TokenId: card.querySelector('.aa-move').value }).then(load, function (e) { msg.textContent = e.message; msg.className = 'aa-msg aa-err'; });
+                            });
+                        }
                         card.querySelector('.aa-close').addEventListener('click', function () {
                             if (!window.confirm('Close this thread? Anything still waiting in it is cancelled, and read access allowed just for it ends.')) { return; }
                             api('POST', 'Threads/' + id + '/Close', { Note: card.querySelector('.aa-reply').value }).then(load, function (e) { msg.textContent = e.message; msg.className = 'aa-msg aa-err'; });

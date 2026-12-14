@@ -310,6 +310,42 @@ public class AccessStore
         }
     }
 
+    /// <summary>
+    /// Hands an open thread to another token (for example after its token was revoked). Scopes granted for the thread
+    /// stay with the old token and end there; the new token has only what it was given.
+    /// </summary>
+    public AgentThread? MoveThread(Guid id, AgentToken to, string by)
+    {
+        lock (_lock)
+        {
+            var t = _state.Threads.FirstOrDefault(x => x.Id == id);
+            if (t is null || t.Status != ThreadStatus.Open || t.TokenId == to.Id)
+            {
+                return null;
+            }
+
+            var old = _state.Tokens.FirstOrDefault(x => x.Id == t.TokenId);
+            if (old is not null)
+            {
+                foreach (var (scope, thread) in old.ScopeThreads.ToList())
+                {
+                    if (thread == id)
+                    {
+                        old.ScopeThreads.Remove(scope);
+                        old.Scopes.Remove(scope);
+                    }
+                }
+            }
+
+            t.Updates.Add(new ThreadUpdate { From = by, Text = $"Moved from token \"{t.TokenName}\" to \"{to.Name}\"." });
+            t.TokenId = to.Id;
+            t.TokenName = to.Name;
+            t.UpdatedUtc = DateTime.UtcNow;
+            Save();
+            return Clone(t);
+        }
+    }
+
     /// <summary>Closes a thread and ends the scopes granted for it. Returns the scopes removed, or null if it wasn't open.</summary>
     public List<string>? CloseThread(Guid id, string by, string? note)
     {

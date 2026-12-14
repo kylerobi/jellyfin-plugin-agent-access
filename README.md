@@ -45,6 +45,10 @@ timeline of the agent's updates, your replies and its proposals, with a box to r
 Closing a thread (you or the agent) cancels anything still waiting in it and ends any read access that was granted for
 that thread only, so access asked for one task doesn't outlive it.
 
+An open thread can be moved to another active token from its card, for example after its token was revoked or
+replaced. The thread keeps its goal, updates and history; read access granted for it stays with the old token, so the
+new token has only what you gave it.
+
 ## Waiting badge
 
 Administrators see how many proposals are waiting as a small numbered badge on their avatar, and as an
