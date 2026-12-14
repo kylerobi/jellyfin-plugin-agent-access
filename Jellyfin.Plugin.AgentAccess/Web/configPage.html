@@ -151,6 +151,11 @@
                         <div class="aa-field"><label for="SetAudit">Keep the audit log for (days)</label><input type="number" id="SetAudit" min="1" data-key="AuditRetentionDays" /></div>
                         <div class="aa-field"><label for="SetLockout">Wrong tokens before an address is locked out</label><input type="number" id="SetLockout" min="1" data-key="FailedAttemptsBeforeLockout" /><div class="fieldDescription">Counted over 10 minutes; the lockout lasts 15 minutes.</div></div>
                     </div>
+                    <div class="aa-field"><label>Plugins whose settings tokens may read</label>
+                        <div id="SetPlugins" class="aa-scopes"></div>
+                        <div class="fieldDescription">Only for tokens with the Settings scope. Passwords, keys and email addresses are still blanked out. Plugins that keep people's email addresses can never be read or changed by a token.</div>
+                        <input type="hidden" id="SetReadable" data-key="ReadablePluginSettings" />
+                    </div>
                     <div class="aa-field"><label for="SetBlocked">Also never allow proposals to these API paths</label><textarea id="SetBlocked" data-key="ExtraBlockedPaths" placeholder="/Library/VirtualFolders&#10;/System/Shutdown"></textarea><div class="fieldDescription">One per line, matched from the start of the path. Sign-in, passwords, API keys, first-run setup, backups and Agent Access itself are always blocked.</div></div>
                     <div class="aa-btns"><button is="emby-button" type="submit" class="raised button-submit block emby-button"><span>Save</span></button></div>
                     <div class="aa-msg" id="SettingsMsg"></div>
@@ -639,8 +644,27 @@
             });
 
             // ---------------- Settings ----------------
+            function renderPluginChoices(readable, plugins, personal) {
+                var allowed = (readable || '').split(/[\s,]+/).filter(Boolean).map(function (x) { return x.replace(/-/g, '').toLowerCase(); });
+                var locked = personal.map(function (p) { return String(pick(p, 'Id')).replace(/-/g, '').toLowerCase(); });
+                $('SetPlugins').innerHTML = plugins.filter(function (p) { return p.Id.replace(/-/g, '').toLowerCase() !== pluginId.replace(/-/g, ''); }).map(function (p) {
+                    var id = p.Id.replace(/-/g, '').toLowerCase();
+                    var isLocked = locked.indexOf(id) >= 0;
+                    return '<label class="checkboxContainer" style="margin:0"><input is="emby-checkbox" type="checkbox" data-plugin="' + esc(id) + '"' +
+                        (isLocked ? ' disabled' : (allowed.indexOf(id) >= 0 ? ' checked' : '')) + ' /><span>' + esc(p.Name) +
+                        (isLocked ? ' <span class="aa-meta">(keeps email addresses: never)</span>' : '') + '</span></label>';
+                }).join('');
+            }
+
             function loadSettings() {
-                return ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+                return Promise.all([
+                    ApiClient.getPluginConfiguration(pluginId),
+                    ApiClient.getInstalledPlugins().catch(function () { return []; }),
+                    api('GET', 'Overview').catch(function () { return {}; })
+                ]).then(function (r) {
+                    renderPluginChoices(r[0].ReadablePluginSettings, r[1] || [], pick(r[2], 'PersonalDataPlugins') || []);
+                    return r[0];
+                }).then(function (c) {
                     all('#SettingsForm [data-key]').forEach(function (el) {
                         if (el.type === 'checkbox') { el.checked = !!c[el.getAttribute('data-key')]; } else { el.value = c[el.getAttribute('data-key')]; }
                     });
@@ -651,6 +675,8 @@
                 ev.preventDefault();
                 Dashboard.showLoadingMsg();
                 // Read the saved settings first, so the pause switch isn't overwritten by an old copy.
+                $('SetReadable').value = all('#SetPlugins input[data-plugin]').filter(function (x) { return x.checked && !x.disabled; })
+                    .map(function (x) { return x.getAttribute('data-plugin'); }).join('\n');
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
                     all('#SettingsForm [data-key]').forEach(function (el) {
                         var k = el.getAttribute('data-key');

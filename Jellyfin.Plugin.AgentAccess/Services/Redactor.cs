@@ -137,7 +137,7 @@ public partial class Redactor
     [GeneratedRegex(@"(?i)\b((?:password|passwd|pwd|secret|client_secret|apikey|api_key|private_key|session_key|smtp_?pass\w*)\s*[""']?\s*[=:]\s*[""']?)[^\s""'&,;]+")]
     private static partial Regex KeyValueSecret();
 
-    [GeneratedRegex(@"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")]
+    [GeneratedRegex(@"[A-Za-z0-9._%+\-]+(?:@|%40|&#64;|\\u0040)[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", RegexOptions.IgnoreCase)]
     private static partial Regex Email();
 
     [GeneratedRegex(@"(?<![\d.])(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?![\d.])")]

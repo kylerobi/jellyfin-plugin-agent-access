@@ -35,6 +35,12 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Wrong tokens from one address before it's locked out for 15 minutes.</summary>
     public int FailedAttemptsBeforeLockout { get; set; } = 10;
 
+    /// <summary>
+    /// Plugins whose settings tokens with the Settings scope may read, by plugin id, one per line. Others stay hidden.
+    /// Plugins that keep email addresses (see ChangePolicy.PersonalDataPlugins) are never readable.
+    /// </summary>
+    public string ReadablePluginSettings { get; set; } = string.Empty;
+
     /// <summary>Extra API paths that can never be proposed, one per line (prefix match, case-insensitive). Built-in blocks always apply.</summary>
     public string ExtraBlockedPaths { get; set; } = string.Empty;
 }

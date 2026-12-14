@@ -114,6 +114,7 @@ public class ServerReader
                 p.IsEnabledAndSupported,
                 p.RestartRequired,
                 HasSettings = p.Instance is IHasPluginConfiguration,
+                SettingsReadable = p.Instance is IHasPluginConfiguration && PluginSettingsReadable(p.Id),
                 Folder = _redact.Path(p.Path, t),
             })
             .ToList();
@@ -405,8 +406,26 @@ public class ServerReader
         return value is null ? null : _redact.Settings(JsonSerializer.SerializeToNode(value, value.GetType(), SettingsJson), t);
     }
 
+    /// <summary>Only plugins the administrator ticked in Settings, and never the ones that keep email addresses.</summary>
+    public static bool PluginSettingsReadable(Guid id)
+    {
+        if (ChangePolicy.IsPersonalDataPlugin(id) || id == Guid.Parse(Plugin.PluginGuid))
+        {
+            return false;
+        }
+
+        var allowed = (Plugin.Instance?.Configuration.ReadablePluginSettings ?? string.Empty)
+            .Split(new[] { '\n', ',', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return allowed.Any(a => Guid.TryParse(a, out var g) && g == id);
+    }
+
     public JsonNode? PluginConfig(AgentToken t, Guid id)
     {
+        if (!PluginSettingsReadable(id))
+        {
+            throw new UnauthorizedAccessException();
+        }
+
         var plugin = _plugins.Plugins.FirstOrDefault(p => p.Id == id);
         if (plugin?.Instance is not IHasPluginConfiguration hasConfig)
         {

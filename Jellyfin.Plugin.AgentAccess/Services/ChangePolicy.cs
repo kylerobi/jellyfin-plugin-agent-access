@@ -13,6 +13,18 @@ public static partial class ChangePolicy
 
     public static readonly string[] Methods = { "POST", "PUT", "DELETE", "PATCH" };
 
+    /// <summary>
+    /// Plugins that keep people's email addresses or mail settings. Their settings can never be read, and nothing can be
+    /// proposed to their API, their settings, or to uninstall them, whatever a token's scopes or the Settings tab say.
+    /// </summary>
+    public static readonly IReadOnlyList<(Guid Id, string Name, string ApiPrefix)> PersonalDataPlugins = new[]
+    {
+        (Guid.Parse("e7320961-a331-4df7-83c5-419a2475020b"), "Account Requests", "/AccountRequests"),
+        (Guid.Parse("74fd02ad-e01a-4833-b88b-d85d8cf59157"), "Password Reset", "/PasswordReset"),
+    };
+
+    public static bool IsPersonalDataPlugin(Guid id) => PersonalDataPlugins.Any(p => p.Id == id);
+
     private static readonly string[] BuiltInBlocks =
     {
         "/AgentAccess",
@@ -64,6 +76,14 @@ public static partial class ChangePolicy
         if (PasswordPath().IsMatch(normal))
         {
             return "Password changes can never be proposed.";
+        }
+
+        foreach (var (pid, name, prefix) in PersonalDataPlugins)
+        {
+            if (normal.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || MentionsGuid(path, pid))
+            {
+                return $"{name} keeps people's email addresses, so nothing can be proposed to it.";
+            }
         }
 
         // Nothing that touches this plugin (its settings, uninstalling or disabling it).
@@ -144,6 +164,12 @@ public static partial class ChangePolicy
         }
 
         return null;
+    }
+
+    private static bool MentionsGuid(string path, Guid id)
+    {
+        var p = Uri.UnescapeDataString(path);
+        return p.Contains(id.ToString("D"), StringComparison.OrdinalIgnoreCase) || p.Contains(id.ToString("N"), StringComparison.OrdinalIgnoreCase);
     }
 
     public static (string Path, string Query) Split(string path)

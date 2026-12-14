@@ -11,7 +11,11 @@ manage it without an administrator API key.
 - **Changes need your approval.** A token can't change anything. It can only propose a Jellyfin API call, with a title and
   a reason. The proposal waits on the plugin's Dashboard page, with a before/after view for settings, and runs only when you
   press **Approve and run**. It runs from your browser with your own sign-in, so the plugin never holds an administrator key.
-- **Some things can never be proposed:** sign-in, passwords, API keys, first-run setup, backups and the plugin itself.
+- **Email addresses stay private.** Email addresses are blanked out in everything a token reads, including logs and the
+  results of approved changes. Plugin settings are readable only for plugins you tick in **Settings**, and plugins that
+  keep people's email addresses (Account Requests, Password Reset) can never be read, changed or called by a token.
+- **Some things can never be proposed:** sign-in, passwords, API keys, first-run setup, backups, the plugin itself, and
+  plugins that keep email addresses.
   Risky calls (users, restarts, deletes, plugin installs, network settings) carry a warning.
 
 ## Waiting badge
@@ -86,7 +90,7 @@ everything.
 | `GET /Activity?start=0&limit=100&since=` | Activity log |
 | `GET /Sessions` | Active sessions |
 | `GET /Users` | Users |
-| `GET /Config/Server`, `GET /Config/Server/Keys`, `GET /Config/Server/{key}`, `GET /Config/Plugins/{id}` | Settings |
+| `GET /Config/Server`, `GET /Config/Server/Keys`, `GET /Config/Server/{key}`, `GET /Config/Plugins/{id}` (only plugins ticked in Settings) | Settings |
 | `POST /Proposals`, `GET /Proposals`, `GET /Proposals/{id}`, `DELETE /Proposals/{id}` | can propose changes |
 | `POST /ScopeRequests` | any token |
 

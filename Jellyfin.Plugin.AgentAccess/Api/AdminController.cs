@@ -42,6 +42,7 @@ public class AdminController : ControllerBase
         Pending = _store.PendingCount(),
         Tokens = _store.Tokens().Select(ForAdmin),
         Marker = Redactor.Marker,
+        PersonalDataPlugins = ChangePolicy.PersonalDataPlugins.Select(p => new { p.Id, p.Name }),
     };
 
     /// <summary>For the avatar badge: how many proposals are waiting.</summary>

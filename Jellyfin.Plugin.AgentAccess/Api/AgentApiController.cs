@@ -89,7 +89,8 @@ public class AgentApiController : ControllerBase
         {
             "A proposal is a Jellyfin API call (POST, PUT, DELETE or PATCH, path relative to the server root). It runs only after the administrator approves it, with their sign-in, and you can read its result afterwards.",
             "To change settings, send the whole settings object you read from Config, with your edits. Values shown as " + Redactor.Marker + " are kept as they are on the server.",
-            "Sign-in, passwords, API keys, first-run setup, backups and Agent Access itself can never be proposed.",
+            "Sign-in, passwords, API keys, first-run setup, backups, Agent Access itself and plugins that keep email addresses (Account Requests, Password Reset) can never be proposed.",
+            "Plugin settings can be read only for plugins the administrator allowed; plugins that keep email addresses never. Email addresses are blanked out everywhere.",
             "Explain each proposal in plain words in title and reason: that's what the administrator reads.",
         },
         Scopes = Scopes.All.Select(s => new { s.Key, s.Label, s.Description, s.Sensitive }),
@@ -170,6 +171,16 @@ public class AgentApiController : ControllerBase
     [AgentScope(Scopes.Config)]
     public IActionResult PluginConfig([FromRoute] Guid id)
     {
+        if (ChangePolicy.IsPersonalDataPlugin(id))
+        {
+            return StatusCode(403, new { error = "This plugin keeps people's email addresses, so its settings can never be read." });
+        }
+
+        if (!ServerReader.PluginSettingsReadable(id))
+        {
+            return StatusCode(403, new { error = "The administrator hasn't allowed reading this plugin's settings (Agent Access → Settings)." });
+        }
+
         var node = _reader.PluginConfig(Token, id);
         return node is null ? NotFound(new { error = "No plugin with settings has that id." }) : Json(node);
     }
