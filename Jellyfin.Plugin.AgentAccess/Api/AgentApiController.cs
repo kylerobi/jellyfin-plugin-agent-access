@@ -234,6 +234,14 @@ public class AgentApiController : ControllerBase
             return BadRequest(new { error = refusal });
         }
 
+        var codeRisk = _reader.CodeRisk(method, path, json);
+        if (codeRisk is not null && !config.AllowCodeChanges)
+        {
+            var why = codeRisk + " Proposals like this are turned off (Agent Access → Settings).";
+            _audit.Add(t.Name, t.Id, "propose", $"{method} {ChangePolicy.Split(path).Path}: refused ({why})", "denied", AgentAuthFilter.ClientAddress(HttpContext));
+            return BadRequest(new { error = why });
+        }
+
         if (_store.PendingCount(t.Id) >= Math.Max(1, config.MaxPendingPerToken))
         {
             return StatusCode(429, new { error = "Too many proposals are waiting. Wait for the administrator, or cancel some." });
@@ -249,7 +257,7 @@ public class AgentApiController : ControllerBase
             Method = method,
             Path = path,
             Body = json,
-            Warning = ChangePolicy.Warn(method, path),
+            Warning = codeRisk is not null ? "Runs new code or grants full control: " + codeRisk + " Read the whole body below before approving." : ChangePolicy.Warn(method, path),
             ExpiresUtc = DateTime.UtcNow.AddHours(Math.Clamp(config.ProposalExpiryHours, 1, 24 * 30)),
         };
         _store.AddProposal(p);

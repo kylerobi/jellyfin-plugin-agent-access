@@ -67,10 +67,29 @@ public partial class Redactor
     }
 
     private readonly IUserManager _users;
+    private readonly IServiceProvider _services;
 
-    public Redactor(IUserManager users)
+    public Redactor(IUserManager users, IServiceProvider services)
     {
         _users = users;
+        _services = services;
+    }
+
+    /// <summary>Stand-in for a device name, stable for a name, such as device-3f9a.</summary>
+    public static string DeviceAlias(string name) =>
+        "device-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("agent-access-device:" + name.Trim().ToLowerInvariant()))).Substring(0, 4).ToLowerInvariant();
+
+    public string DeviceName(string? name, AgentToken token) =>
+        string.IsNullOrEmpty(name) || token.HasScope(Scopes.Usernames) ? name ?? string.Empty : DeviceAlias(name);
+
+    // Device names people chose (like "Sam's iPhone" or "Living Room TV"), from current sessions. Plain one-word
+    // names such as "Chrome" are left alone.
+    private IEnumerable<string> PersonalDeviceNames()
+    {
+        var sessions = _services.GetService(typeof(MediaBrowser.Controller.Session.ISessionManager)) as MediaBrowser.Controller.Session.ISessionManager;
+        return sessions is null
+            ? Enumerable.Empty<string>()
+            : sessions.Sessions.Select(s => s.DeviceName).Where(n => n is { Length: >= 3 } && n.Trim().IndexOfAny(new[] { ' ', '\'', '\u2019' }) > 0).Distinct(StringComparer.OrdinalIgnoreCase)!;
     }
 
     /// <summary>Stand-in for a user name, stable for a user, such as user-3f9a.</summary>
@@ -98,6 +117,11 @@ public partial class Redactor
 
         if (!token.HasScope(Scopes.Usernames))
         {
+            foreach (var d in PersonalDeviceNames())
+            {
+                s = s.Replace(d, DeviceAlias(d), StringComparison.OrdinalIgnoreCase);
+            }
+
             foreach (var u in _users.GetUsers())
             {
                 if (u.Username is { Length: >= 3 } name)
@@ -105,6 +129,7 @@ public partial class Redactor
                     s = Regex.Replace(s, @"(?<![\w-])" + Regex.Escape(name) + @"(?![\w-])", Alias(u.Id), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
                 }
             }
+
         }
 
         return s;

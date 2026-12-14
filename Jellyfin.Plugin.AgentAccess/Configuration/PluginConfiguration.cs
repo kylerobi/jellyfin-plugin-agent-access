@@ -37,9 +37,15 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>
     /// Plugins whose settings tokens with the Settings scope may read, by plugin id, one per line. Others stay hidden.
-    /// Plugins that keep email addresses (see ChangePolicy.PersonalDataPlugins) are never readable.
+    /// Plugins that keep email addresses (see ChangePolicy.PersonalDataPlugins) also have every address and user name hidden.
     /// </summary>
     public string ReadablePluginSettings { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Allow proposals that install plugins, add plugin repositories, change scripts/CSS/HTML that the web client loads,
+    /// or make someone an administrator (see ServerReader.CodeRisk). Off by default; they always carry a warning.
+    /// </summary>
+    public bool AllowCodeChanges { get; set; }
 
     /// <summary>Extra API paths that can never be proposed, one per line (prefix match, case-insensitive). Built-in blocks always apply.</summary>
     public string ExtraBlockedPaths { get; set; } = string.Empty;

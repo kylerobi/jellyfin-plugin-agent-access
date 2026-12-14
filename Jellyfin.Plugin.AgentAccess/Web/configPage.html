@@ -32,7 +32,10 @@
                 #AgentAccessPage pre.aa-json { max-height: 22em; overflow: auto; margin: .5em 0; padding: .6em .8em; border-radius: var(--aa-round); background: rgba(0,0,0,.35); font-size: .85em; white-space: pre-wrap; overflow-wrap: anywhere; }
                 #AgentAccessPage table.aa-diff, #AgentAccessPage table.aa-table { width: 100%; border-collapse: collapse; margin: .5em 0; font-size: .88em; }
                 #AgentAccessPage table.aa-diff td, #AgentAccessPage table.aa-diff th, #AgentAccessPage table.aa-table td, #AgentAccessPage table.aa-table th { padding: .3em .5em; border-bottom: 1px solid rgba(255,255,255,.08); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+                #AgentAccessPage table.aa-diff { table-layout: fixed; }
+                #AgentAccessPage table.aa-diff th:first-child { width: 28%; }
                 #AgentAccessPage table.aa-diff td:first-child { font-family: monospace; }
+                #AgentAccessPage table.aa-diff .aa-cell { max-height: 12em; overflow: auto; white-space: pre-wrap; }
                 #AgentAccessPage table.aa-diff .aa-old { color: #ff9a9a; text-decoration: line-through; }
                 #AgentAccessPage table.aa-diff .aa-new { color: #8fe08a; }
                 #AgentAccessPage .aa-btns { margin-top: .7em; display: flex; flex-wrap: wrap; gap: .5em; align-items: center; }
@@ -156,6 +159,8 @@
                         <div class="fieldDescription">Only for tokens with the Settings scope. Passwords, keys and email addresses are still blanked out. For plugins that keep people's email addresses, every address, user name and sender or recipient field is hidden too, their stored sign-ups and addresses are never reachable, and tokens can never change them.</div>
                         <input type="hidden" id="SetReadable" data-key="ReadablePluginSettings" />
                     </div>
+                    <div style="margin:1.2em 0 1.5em"><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="SetCode" data-key="AllowCodeChanges" /><span>Allow proposals that install plugins, add plugin repositories, change scripts, CSS or HTML that the web client loads, or make someone an administrator</span></label>
+                    <div class="fieldDescription">Off is safest: approving one of these by mistake would run code on the server or in every user's browser. When on, they always come with a red warning and the whole body shown.</div></div>
                     <div class="aa-field"><label for="SetBlocked">Also never allow proposals to these API paths</label><textarea id="SetBlocked" data-key="ExtraBlockedPaths" placeholder="/Library/VirtualFolders&#10;/System/Shutdown"></textarea><div class="fieldDescription">One per line, matched from the start of the path. Sign-in, passwords, API keys, first-run setup, backups and Agent Access itself are always blocked.</div></div>
                     <div class="aa-btns"><button is="emby-button" type="submit" class="raised button-submit block emby-button"><span>Save</span></button></div>
                     <div class="aa-msg" id="SettingsMsg"></div>
@@ -329,7 +334,7 @@
                 var rows = keys.filter(function (k) { return JSON.stringify(a[k]) !== JSON.stringify(b[k]); }).map(function (k) {
                     var oldV = k in a ? JSON.stringify(a[k]) : '(not set)';
                     var newV = k in b ? JSON.stringify(b[k]) : '(removed)';
-                    return '<tr><td>' + esc(k) + '</td><td class="aa-old">' + esc(oldV) + '</td><td class="aa-new">' + esc(newV) + '</td></tr>';
+                    return '<tr><td>' + esc(k) + '</td><td class="aa-old"><div class="aa-cell">' + esc(oldV) + '</div></td><td class="aa-new"><div class="aa-cell">' + esc(newV) + '</div></td></tr>';
                 });
                 var kept = Object.keys(hidden).filter(function (k) { return isMarker(hidden[k]); }).length;
                 var note = kept ? '<div class="aa-meta">' + kept + ' hidden value' + (kept === 1 ? '' : 's') + ' (passwords, keys and similar) stay as they are.</div>' : '';
@@ -391,7 +396,7 @@
                         if (raw) {
                             var pretty = raw;
                             try { pretty = JSON.stringify(JSON.parse(raw), null, 2); } catch (e) { }
-                            out += '<details' + (current === null ? ' open' : '') + '><summary>Body sent</summary><pre class="aa-json">' + esc(pretty) + '</pre></details>';
+                            out += '<details' + (current === null || /^Runs new code/.test(pick(p, 'Warning') || '') ? ' open' : '') + '><summary>Body sent</summary><pre class="aa-json">' + esc(pretty) + '</pre></details>';
                             if (/\[redacted(-email|-ip)?\]/.test(raw)) {
                                 out += '<div class="aa-cautionbox">The body contains a blanked-out value inside some text. Approving would save that placeholder text.</div>';
                             }

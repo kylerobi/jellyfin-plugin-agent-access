@@ -179,7 +179,7 @@ public static partial class ChangePolicy
         return i < 0 ? (path, string.Empty) : (path[..i], path[i..]);
     }
 
-    private static string Normalise(string path)
+    internal static string Normalise(string path)
     {
         var p = Uri.UnescapeDataString(path).Replace("//", "/", StringComparison.Ordinal).TrimEnd('/');
         return p.Length == 0 ? "/" : p;

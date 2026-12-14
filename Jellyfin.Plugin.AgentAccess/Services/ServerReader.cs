@@ -333,7 +333,7 @@ public class ServerReader
                 User = s.UserId == Guid.Empty ? null : _redact.UserName(s.UserId, s.UserName, t),
                 s.Client,
                 s.ApplicationVersion,
-                DeviceName = _redact.Text(s.DeviceName, t),
+                DeviceName = _redact.DeviceName(s.DeviceName, t),
                 s.DeviceType,
                 s.LastActivityDate,
                 s.IsActive,
@@ -405,6 +405,84 @@ public class ServerReader
 
         return value is null ? null : _redact.Settings(JsonSerializer.SerializeToNode(value, value.GetType(), SettingsJson), t);
     }
+
+    private static readonly System.Text.RegularExpressions.Regex CodePluginName = new(
+        @"(?i)(java ?script|injector|file ?transformation|custom ?tabs|custom ?menu|kefin|enhanced|media ?bar|home ?screen|plugin ?pages|theme|skin|css|html)");
+
+    private static readonly System.Text.RegularExpressions.Regex CodeApiPath = new(
+        @"(?i)^/(javascriptinjector|jsinjector|filetransformation|customtabs|custommenulinks|kefintweaks\w*|jellyfinenhanced|mediabar|homescreen\w*|pluginpages)(/|$)");
+
+    private static readonly System.Text.RegularExpressions.Regex PluginPath = new(@"(?i)^/plugins/([0-9a-f\-]{32,36})(/|$)");
+
+    /// <summary>
+    /// Says why a call could run new code on the server or in people's browsers, or make someone an administrator.
+    /// These are refused unless the administrator allowed them in Settings, and always carry a warning.
+    /// </summary>
+    public string? CodeRisk(string method, string path, string body)
+    {
+        var p = ChangePolicy.Normalise(ChangePolicy.Split(path).Path);
+        if (p.StartsWith("/packages", StringComparison.OrdinalIgnoreCase) || p.StartsWith("/repositories", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Installs plugins or changes where plugins are downloaded from. A plugin runs with full control of the server.";
+        }
+
+        if (p.StartsWith("/system/configuration/branding", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Changes the custom CSS or sign-in page text that every user's browser loads.";
+        }
+
+        if (CodeApiPath.IsMatch(p))
+        {
+            return "Calls a plugin that adds scripts, styles or pages to the web client. What it saves runs in every user's browser.";
+        }
+
+        var m = PluginPath.Match(p);
+        if (m.Success && Guid.TryParse(m.Groups[1].Value, out var id) && method != "DELETE")
+        {
+            var plugin = _plugins.Plugins.FirstOrDefault(x => x.Id == id);
+            if (plugin is not null && CodePluginName.IsMatch(plugin.Name))
+            {
+                return $"Changes {plugin.Name}, which adds scripts, styles or pages to the web client. What it saves runs in every user's browser.";
+            }
+        }
+
+        JsonNode? node = null;
+        try
+        {
+            node = string.IsNullOrEmpty(body) ? null : JsonNode.Parse(body);
+        }
+        catch (JsonException)
+        {
+        }
+
+        if (p.Equals("/system/configuration", StringComparison.OrdinalIgnoreCase) && node is JsonObject cfg)
+        {
+            var sent = cfg.FirstOrDefault(kv => kv.Key.Equals("PluginRepositories", StringComparison.OrdinalIgnoreCase)).Value as JsonArray;
+            if (sent is not null)
+            {
+                var now = _config.Configuration.PluginRepositories.Select(r => r.Url ?? string.Empty).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var urls = sent.Select(r => (r as JsonObject)?.FirstOrDefault(kv => kv.Key.Equals("Url", StringComparison.OrdinalIgnoreCase)).Value?.ToString() ?? string.Empty);
+                if (urls.Any(u => !now.Contains(u)))
+                {
+                    return "Adds or changes a plugin repository. Plugins installed from it run with full control of the server.";
+                }
+            }
+        }
+
+        if (p.StartsWith("/users", StringComparison.OrdinalIgnoreCase) && body.Contains("IsAdministrator", StringComparison.OrdinalIgnoreCase) && FindTrue(node, "IsAdministrator"))
+        {
+            return "Makes a user an administrator.";
+        }
+
+        return null;
+    }
+
+    private static bool FindTrue(JsonNode? node, string key) => node switch
+    {
+        JsonObject o => o.Any(kv => (kv.Key.Equals(key, StringComparison.OrdinalIgnoreCase) && kv.Value is JsonValue v && v.TryGetValue<bool>(out var b) && b) || FindTrue(kv.Value, key)),
+        JsonArray a => a.Any(x => FindTrue(x, key)),
+        _ => false,
+    };
 
     /// <summary>Only plugins the administrator ticked in Settings (never this one).</summary>
     public static bool PluginSettingsReadable(Guid id)

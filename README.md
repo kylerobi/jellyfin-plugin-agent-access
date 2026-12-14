@@ -7,7 +7,9 @@ manage it without an administrator API key.
   is allowed by default. Library contents, logs, the activity log, sessions, users, settings, file paths and real user names
   are each off until you allow them, for the token's lifetime or for a limited time (1 hour, 24 hours, 7 days).
 - **Secrets are always blanked out.** Passwords, API keys, tokens, emails and IP addresses are redacted in everything a token
-  reads, whatever its scopes. Without the user-names scope, user names are replaced by stand-ins such as `user-3f9a`.
+  reads, whatever its scopes. Without the user-names scope, user names and device names (such as "Living Room TV") are replaced by
+  stand-ins such as `user-3f9a` and `device-0b12`. Hidden settings show what kind of value they hide and whether it looks
+  right, never the value.
 - **Changes need your approval.** A token can't change anything. It can only propose a Jellyfin API call, with a title and
   a reason. The proposal waits on the plugin's Dashboard page, with a before/after view for settings, and runs only when you
   press **Approve and run**. It runs from your browser with your own sign-in, so the plugin never holds an administrator key.
@@ -18,7 +20,11 @@ manage it without an administrator API key.
   them.
 - **Some things can never be proposed:** sign-in, passwords, API keys, first-run setup, backups, the plugin itself, and
   plugins that keep email addresses.
-  Risky calls (users, restarts, deletes, plugin installs, network settings) carry a warning.
+  Risky calls (users, restarts, deletes, network settings) carry a warning.
+- **Code changes are off by default.** Proposals that would install plugins, add plugin repositories, change scripts, CSS or
+  HTML that the web client loads (Branding, JavaScript Injector, Custom Tabs and similar plugins), or make someone an
+  administrator are refused unless you allow them in **Settings**. When allowed, they carry a red warning and show the whole
+  body, because approving one by mistake would run code on the server or in every user's browser.
 
 ## Waiting badge
 
@@ -57,22 +63,31 @@ Requires Jellyfin 12.
 1. On the **Tokens** tab, press **New token**. Give it a name, an expiry, the scopes it needs and, ideally, the one IP
    address it will be used from.
 2. Copy the secret that appears. It's shown once.
-3. Save it in a file on the machine that will use it, readable only by that account, rather than pasting it into a chat
-   or a prompt:
+3. Don't paste it into a chat or a prompt. Save it on the machine that will use it instead.
+
+   **For an AI assistant (recommended):** use [`client/install-locked.sh`](client/install-locked.sh). It gives the token
+   to a separate system account, so the assistant's own account can make calls with it but can never read it, even with
+   `cat`:
+
+   ```sh
+   sudo bash client/install-locked.sh <assistant-account> http://192.168.1.10:8096   # asks for the token, hidden
+   agent-access GET /Me                                                              # run as the assistant's account
+   ```
+
+   The assistant can only run that one command through sudo. Its address comes from a root-owned file, the method must
+   be GET, POST or DELETE, and the body is sent as text, so it can't be pointed at another server or made to upload a
+   local file. This only helps if the assistant's account can't become root. Remove it all with
+   `sudo bash client/install-locked.sh --remove`.
+
+   **For your own scripts:** keep the token in a file only your account can read and call
+   [`client/agent-access.sh`](client/agent-access.sh), which reads it so it never shows in a command line or output:
 
    ```sh
    mkdir -p ~/.config/agent-access
    nano ~/.config/agent-access/token      # paste the secret, save
    chmod 600 ~/.config/agent-access/token
-   ```
-
-4. Call the API with [`client/agent-access.sh`](client/agent-access.sh), which reads the token from that file so it never
-   appears in a command line or in output:
-
-   ```sh
    export AGENT_ACCESS_URL=http://192.168.1.10:8096
    ./agent-access.sh GET /Help
-   ./agent-access.sh GET /Me
    ```
 
 ## API

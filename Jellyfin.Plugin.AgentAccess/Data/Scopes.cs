@@ -35,7 +35,7 @@ public static class Scopes
         new ScopeInfo(Users, "Users", "User accounts and their permissions (never passwords).", true),
         new ScopeInfo(Config, "Settings", "Server, branding and plugin settings. Passwords, keys and tokens are always blanked out.", true),
         new ScopeInfo(Paths, "File paths", "Show real file and folder paths instead of hiding them.", true),
-        new ScopeInfo(Usernames, "Real user names", "Show real user names instead of stand-ins such as user-3f9a.", true),
+        new ScopeInfo(Usernames, "Real user and device names", "Show real user names and device names instead of stand-ins such as user-3f9a and device-0b12.", true),
     };
 
     public static ScopeInfo? Find(string key) => All.FirstOrDefault(s => string.Equals(s.Key, key, StringComparison.OrdinalIgnoreCase));

@@ -16,9 +16,11 @@ public class AdminController : ControllerBase
     private readonly AccessStore _store;
     private readonly AuditLog _audit;
     private readonly Redactor _redact;
+    private readonly ServerReader _reader;
 
-    public AdminController(AccessStore store, AuditLog audit, Redactor redact)
+    public AdminController(AccessStore store, AuditLog audit, Redactor redact, ServerReader reader)
     {
+        _reader = reader;
         _store = store;
         _audit = audit;
         _redact = redact;
@@ -264,6 +266,11 @@ public class AdminController : ControllerBase
 
         // Checked again at approval in case the block list changed since it was proposed.
         var refusal = ChangePolicy.Refuse(running.Method, running.Path, running.Body, Config.ExtraBlockedPaths);
+        if (refusal is null && !Config.AllowCodeChanges && _reader.CodeRisk(running.Method, running.Path, running.Body) is { } risk)
+        {
+            refusal = risk + " Proposals like this are turned off in Settings.";
+        }
+
         if (refusal is not null)
         {
             _store.Transition(id, ProposalStatus.Running, x => Finish(x, false, null, refusal));
