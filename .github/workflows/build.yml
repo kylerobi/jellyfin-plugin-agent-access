@@ -1,0 +1,287 @@
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  # Actions -> Build -> Run workflow on main, with a version such as 1.2.3, publishes a production release:
+  # it creates the vX.Y.Z tag and GitHub release and adds the version to manifest.json, the same as pushing a tag.
+  # Leave the version blank for a plain test build.
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Release version X.Y.Z (blank = test build only)"
+        required: false
+        default: ""
+      changelog:
+        description: "What changed, shown in Jellyfin's plugin catalog (blank = list the plugin's commits since the last release)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      changelog: ${{ steps.changelog.outputs.changelog }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0   # full history and tags, so test builds can be numbered after the latest release
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Work out version
+        id: version
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          # Tag v1.2.3 -> 1.2.3.0.
+          # Anything else is a test build: <latest release>.<100 + commit count>, e.g. 1.0.3.123. That is newer than the
+          # installed release (so Jellyfin loads the test build) and older than the next release (which replaces it).
+          # Local builds use the same rule (see CLAUDE.md), so a commit gets the same number wherever it's built.
+          tag=""
+          if [[ -n "$RELEASE_VERSION" ]]; then
+            # Release from the button: only from main, only X.Y.Z, and never a version that already exists.
+            if [[ "$REF" != refs/heads/main ]]; then
+              echo "::error::Run the release from main, not $REF."
+              exit 1
+            fi
+            if [[ ! "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Release version must look like 1.2.3, got: $RELEASE_VERSION"
+              exit 1
+            fi
+            tag="v$RELEASE_VERSION"
+            if git rev-parse -q --verify "refs/tags/$tag" >/dev/null || [[ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]]; then
+              echo "::error::$tag already exists. A release's version can't be reused; pick the next one."
+              exit 1
+            fi
+            v="$RELEASE_VERSION.0"
+          elif [[ "$REF" == refs/tags/v* ]]; then
+            tag="${REF#refs/tags/}"
+            v="${REF#refs/tags/v}"
+            if [[ ! "$v" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]]; then
+              echo "::error::Tag must look like v1.2.3 (digits and dots only), got: $v"
+              exit 1
+            fi
+            IFS=. read -r a b c d <<< "$v"
+            v="${a:-1}.${b:-0}.${c:-0}.${d:-0}"
+          else
+            latest="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo v0.1.0)"
+            latest="${latest#v}"
+            if [[ ! "$latest" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]]; then latest="0.1.0"; fi
+            IFS=. read -r a b c _ <<< "$latest"
+            v="${a:-1}.${b:-0}.${c:-0}.$((100 + $(git rev-list --count HEAD)))"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Building version $v"
+
+      # What changed, shown for this version in Jellyfin's plugin catalog and in the GitHub release notes.
+      # The button's changelog wins. Otherwise scripts/changelog.py lists the commits that changed the plugin itself:
+      # for a release, since the previous release; for a beta, the commits that aren't on main yet.
+      # A commit can give users its own text with a "Changelog: ..." line in its message (see CLAUDE.md).
+      - name: Work out changelog
+        id: changelog
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+          TAG: ${{ steps.version.outputs.tag }}
+          CHANGELOG: ${{ inputs.changelog }}
+        run: |
+          prev="$(git describe --tags --abbrev=0 --match 'v[0-9]*' ${TAG:+--exclude "$TAG"} HEAD 2>/dev/null || true)"
+          text="$CHANGELOG"
+          if [[ -z "$text" && "$REF" == refs/heads/beta ]]; then
+            text="$(python3 -I scripts/changelog.py --since origin/main --path Jellyfin.Plugin.AgentAccess --fallback "" || true)"
+          fi
+          if [[ -z "$text" ]]; then
+            text="$(python3 -I scripts/changelog.py --since "$prev" --path Jellyfin.Plugin.AgentAccess || echo "Maintenance release.")"
+          fi
+          { echo "changelog<<CHANGELOG_EOF"; echo "$text"; echo "CHANGELOG_EOF"; } >> "$GITHUB_OUTPUT"
+          echo "$text"
+
+      - name: Build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: >
+          dotnet publish Jellyfin.Plugin.AgentAccess/Jellyfin.Plugin.AgentAccess.csproj
+          -c Release -o dist
+          -p:AssemblyVersion="$VERSION"
+          -p:FileVersion="$VERSION"
+
+      # The DLL sits at the top of the zip: Jellyfin's plugin installer extracts it into its own folder.
+      - name: Package
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p package
+          cp dist/Jellyfin.Plugin.AgentAccess.dll package/
+          (cd package && zip -X "../agent-access_${VERSION}.zip" Jellyfin.Plugin.AgentAccess.dll)
+          unzip -l "agent-access_${VERSION}.zip"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: agent-access_${{ steps.version.outputs.version }}
+          path: package/
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_version != '' || (github.event_name == 'push' && github.ref == 'refs/heads/beta')
+        with:
+          name: release-zip
+          path: agent-access_${{ steps.version.outputs.version }}.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_version != '')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # only this job can publish releases and update manifest.json
+    env:
+      TARGET_ABI: "12.0.0.0"   # keep in step with the Jellyfin.Controller version in the .csproj
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+
+      # A tag made before the latest merge would publish a build without it.
+      - name: Check the tag is the latest commit on main
+        shell: bash
+        env:
+          TAG_SHA: ${{ github.sha }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          main_sha="$(git rev-parse HEAD)"
+          if [[ "$TAG_SHA" != "$main_sha" ]]; then
+            echo "::error::$TAG points at $TAG_SHA, but main is at $main_sha. Delete the release and tag, then create the release again from the latest main."
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-zip
+
+      # For a button release this also creates the tag, on the commit that was built.
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          files: agent-access_${{ needs.build.outputs.version }}.zip
+          body: ${{ needs.build.outputs.changelog }}
+          generate_release_notes: true
+
+      # Adds this release to the plugin repository manifest that Jellyfin reads
+      # (Dashboard -> Plugins -> Repositories) and commits it to main.
+      - name: Update manifest.json
+        shell: bash
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.build.outputs.tag }}
+          REPO: ${{ github.repository }}
+          CHANGELOG: ${{ needs.build.outputs.changelog }}
+        run: |
+          zip="agent-access_${VERSION}.zip"
+          url="https://github.com/${REPO}/releases/download/${TAG}/${zip}"
+          # Make sure the published download is really there and matches before Jellyfin is told about it.
+          curl -fsSL --retry 5 --retry-delay 5 -o published.zip "$url"
+          if ! cmp -s published.zip "$zip"; then
+            echo "::error::The file at $url doesn't match the build."
+            exit 1
+          fi
+          rm published.zip
+          python3 -I scripts/update_manifest.py manifest.json \
+            --version "$VERSION" \
+            --zip "$zip" \
+            --url "$url" \
+            --target-abi "$TARGET_ABI" \
+            --changelog "$CHANGELOG"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.json
+          git commit -m "manifest: add ${VERSION}"
+          git push origin HEAD:main
+
+  # Push to the `beta` branch: publishes a pre-release (tag beta-<version>) and adds it to manifest-beta.json on main,
+  # which only the KyleRobi Beta catalog reads. manifest.json and production installs are untouched. Beta versions use the
+  # test-build numbering, so the next real release always outranks them.
+  beta:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/beta'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: beta-manifest
+      cancel-in-progress: false
+    env:
+      TARGET_ABI: "12.0.0.0"   # keep in step with the release job
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-zip
+
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          tag_name: beta-${{ needs.build.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: Beta ${{ needs.build.outputs.version }}
+          prerelease: true
+          make_latest: false
+          files: agent-access_${{ needs.build.outputs.version }}.zip
+          body: |
+            ${{ needs.build.outputs.changelog }}
+
+            Beta build from the `beta` branch (${{ github.sha }}).
+            Offered only by the KyleRobi Beta plugin repository. Production installs stay on the latest release.
+
+      - name: Update manifest-beta.json
+        shell: bash
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          REPO: ${{ github.repository }}
+          CHANGELOG: ${{ needs.build.outputs.changelog }}
+        run: |
+          tag="beta-${VERSION}"
+          zip="agent-access_${VERSION}.zip"
+          url="https://github.com/${REPO}/releases/download/${tag}/${zip}"
+          curl -fsSL --retry 5 --retry-delay 5 -o published.zip "$url"
+          if ! cmp -s published.zip "$zip"; then
+            echo "::error::The file at $url doesn't match the build."
+            exit 1
+          fi
+          rm published.zip
+          if [[ ! -f manifest-beta.json ]]; then
+            # Same plugin details as manifest.json, with only beta versions.
+            python3 -I -c 'import json; m = json.load(open("manifest.json")); [p.update(versions=[]) for p in m]; json.dump(m, open("manifest-beta.json", "w"), indent=2)'
+          fi
+          # Use the manifest script from the beta commit, so a fix to it works before it reaches main.
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:scripts/update_manifest.py" > "$RUNNER_TEMP/update_manifest.py"
+          python3 -I "$RUNNER_TEMP/update_manifest.py" manifest-beta.json \
+            --version "$VERSION" \
+            --zip "$zip" \
+            --url "$url" \
+            --target-abi "$TARGET_ABI" \
+            --changelog "$CHANGELOG"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest-beta.json
+          git commit -m "manifest-beta: add ${VERSION}"
+          for i in 1 2 3; do
+            git push origin HEAD:main && exit 0
+            git pull --rebase origin main
+          done
+          exit 1
