@@ -12,6 +12,7 @@ namespace Jellyfin.Plugin.AgentAccess.Services;
 public sealed class AuditLog : IDisposable
 {
     private const int MaxEntries = 20000;
+    private const int TrimSlack = 1000;
     private static readonly JsonSerializerOptions JsonOptions = new();
 
     private readonly object _lock = new();
@@ -36,9 +37,9 @@ public sealed class AuditLog : IDisposable
         lock (_lock)
         {
             _entries.Add(entry);
-            if (_entries.Count > MaxEntries)
+            if (_entries.Count > MaxEntries + TrimSlack)
             {
-                _entries.RemoveRange(0, _entries.Count - MaxEntries);
+                Trim();
             }
 
             if (!_dirty)
@@ -47,6 +48,36 @@ public sealed class AuditLog : IDisposable
                 _timer.Change(TimeSpan.FromSeconds(5), Timeout.InfiniteTimeSpan);
             }
         }
+    }
+
+    /// <summary>
+    /// Over the limit, the oldest routine reads ("allowed") go first, so a busy token can't push out refusals, wrong
+    /// tokens, proposals and administrators' decisions. Only if there still are too many does the oldest of anything go.
+    /// Trimming in steps of <see cref="TrimSlack"/> keeps this from running on every request.
+    /// </summary>
+    private void Trim()
+    {
+        var over = _entries.Count - MaxEntries;
+        var removed = 0;
+        var kept = new List<AuditEntry>(MaxEntries);
+        foreach (var e in _entries)
+        {
+            if (removed < over && string.Equals(e.Outcome, "allowed", StringComparison.OrdinalIgnoreCase))
+            {
+                removed++;
+                continue;
+            }
+
+            kept.Add(e);
+        }
+
+        if (kept.Count > MaxEntries)
+        {
+            kept.RemoveRange(0, kept.Count - MaxEntries);
+        }
+
+        _entries.Clear();
+        _entries.AddRange(kept);
     }
 
     public void Add(string actor, Guid? tokenId, string action, string detail, string outcome, string? from) =>

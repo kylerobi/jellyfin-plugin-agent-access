@@ -36,7 +36,7 @@ public static class Scopes
         new ScopeInfo(Users, "Users", "User accounts and their permissions (never passwords).", true),
         new ScopeInfo(Config, "Settings", "Server, branding and plugin settings. Passwords, keys and tokens are always blanked out.", true),
         new ScopeInfo(Paths, "File paths", "Show real file and folder paths instead of hiding them.", true),
-        new ScopeInfo(Hosts, "Server addresses", "Show host names and domains in settings (service URLs, mail and directory servers) instead of hiding them.", true),
+        new ScopeInfo(Hosts, "Server addresses", "Show host names, domains and network addresses (service URLs, mail and directory servers, local networks, proxies) instead of hiding them. Addresses of people in logs stay hidden.", true),
         new ScopeInfo(Usernames, "Real user and device names", "Show real user names and device names instead of stand-ins such as user-3f9a and device-0b12.", true),
     };
 

@@ -517,8 +517,8 @@
                         var pretty = raw;
                         try { pretty = JSON.stringify(JSON.parse(raw), null, 2); } catch (e) { }
                         out += '<details' + (current === null || /^Runs new code/.test(pick(st, 'Warning') || '') ? ' open' : '') + '><summary>Body sent</summary><pre class="aa-json">' + esc(showHidden(pretty)) + '</pre></details>';
-                        if (/\[redacted(-email|-ip)?\]/.test(raw)) {
-                            out += '<div class="aa-cautionbox">The body contains a blanked-out value inside some text. Approving would save that placeholder text.</div>';
+                        if (/\[redacted(-[a-z]+)?\]/.test(raw)) {
+                            out += '<div class="aa-cautionbox">The body contains a blanked-out value (such as [redacted-host]) inside some text. Approving would save that placeholder text. Ask for the hosts, paths or usernames scope if the agent needs to edit text that holds such values.</div>';
                         }
                     } else {
                         out += '<div class="aa-meta">No body.</div>';

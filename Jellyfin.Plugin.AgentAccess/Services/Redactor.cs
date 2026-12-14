@@ -54,7 +54,8 @@ public partial class Redactor
     private static bool IsSecretKey(string key, string value)
     {
         // Any other "...Key" holding a long random-looking value (license keys, keys of services not listed by name).
-        if (key.EndsWith("key", StringComparison.OrdinalIgnoreCase) && LooksRandom(value))
+        // Site and public keys (Turnstile, reCAPTCHA, push public keys) are published in web pages by design.
+        if (key.EndsWith("key", StringComparison.OrdinalIgnoreCase) && LooksRandom(value) && !PublicKeyName().IsMatch(key))
         {
             return true;
         }
@@ -65,7 +66,13 @@ public partial class Redactor
         }
 
         // A bare "Key" holding a short word or keystroke (keyboard shortcuts, section keys) isn't a secret.
-        return !(key.Equals("key", StringComparison.OrdinalIgnoreCase) && value.Trim().Length <= 12);
+        if (key.Equals("key", StringComparison.OrdinalIgnoreCase) && value.Trim().Length <= 12)
+        {
+            return false;
+        }
+
+        // "Auth": "Basic" / "None" names a mode, not a credential.
+        return !(key.Equals("auth", StringComparison.OrdinalIgnoreCase) && AuthModes.Contains(value.Trim()));
     }
 
     /// <summary>16+ characters with no spaces, mixing letters and digits: how keys and tokens look, unlike words or names.</summary>
@@ -75,6 +82,11 @@ public partial class Redactor
         return v.Length >= 16 && !v.Contains(' ', StringComparison.Ordinal) && v.Any(char.IsAsciiDigit) && v.Any(char.IsAsciiLetter)
             && !v.Contains("://", StringComparison.Ordinal) && !v.StartsWith('/');
     }
+
+    private static readonly HashSet<string> AuthModes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "none", "basic", "digest", "bearer", "ntlm", "negotiate", "anonymous", "oauth", "oauth2", "plain", "login", "external", "default", "auto", "off", "on", "true", "false",
+    };
 
     private static readonly string[] PublicHosts =
     {
@@ -100,7 +112,7 @@ public partial class Redactor
         if (uri.AbsolutePath.Length > 1)
         {
             // Long or odd path parts are often secrets themselves (bot tokens, webhook keys, private topics).
-            var parts = uri.AbsolutePath.TrimEnd('/').Split('/').Select(x => x.Length > 12 || x.Contains(':', StringComparison.Ordinal) || x.Contains('%', StringComparison.Ordinal) ? "…" : x);
+            var parts = uri.AbsolutePath.TrimEnd('/').Split('/').Select(x => x.Contains(':', StringComparison.Ordinal) || x.Contains('%', StringComparison.Ordinal) || LooksRandom(x) ? "…" : x);
             notes.Add("path " + string.Join('/', parts));
         }
 
@@ -167,7 +179,7 @@ public partial class Redactor
         token.HasScope(Scopes.Usernames) ? name ?? string.Empty : Alias(userId);
 
     /// <summary>Blanks secrets, emails, IP addresses and (without the usernames scope) user names in free text.</summary>
-    public string Text(string? text, AgentToken token)
+    public string Text(string? text, AgentToken token, bool inSettings = false)
     {
         if (string.IsNullOrEmpty(text))
         {
@@ -177,7 +189,10 @@ public partial class Redactor
         var s = AgentSecret().Replace(text, "[redacted]");
         s = Jwt().Replace(s, "[redacted]");
         // One-time links (such as password reset links written to the log) carry their secret after # or in the query.
-        s = UrlFragment().Replace(s, m => m.Groups[1].Value + "[redacted]");
+        s = UrlFragment().Replace(s, m => LooksLikeTokenText(m.Groups[2].Value) ? m.Groups[1].Value + "[redacted]" : m.Value);
+        // A long random-looking string standing alone (a bare reset token) and passwords or codes written out in a sentence.
+        s = BareToken().Replace(s, m => LooksLikeTokenText(m.Value) && m.Value.Any(char.IsUpper) && m.Value.Any(char.IsLower) && m.Value.Any(c => char.IsDigit(c) || c == '-' || c == '_') ? "[redacted]" : m.Value);
+        s = SentenceSecret().Replace(s, m => m.Groups[1].Value + "[redacted]");
         s = LinkSecretParam().Replace(s, m => m.Groups[1].Value + "[redacted]");
         s = UrlCredentials().Replace(s, "://[redacted]@");
         s = UrlTokenUser().Replace(s, "://[redacted]@");
@@ -186,12 +201,24 @@ public partial class Redactor
         s = AuthHeader().Replace(s, m => m.Groups[1].Value + "[redacted]");
         s = KeyValueSecret().Replace(s, m => m.Groups[1].Value + "[redacted]");
         s = Email().Replace(s, "[redacted-email]");
-        s = IPv4().Replace(s, m => IsHarmlessIp(m.Value) || LooksLikeVersion(s, m) ? m.Value : "[redacted-ip]");
-        s = IPv6().Replace(s, m => LooksLikeIPv6(m.Value) ? "[redacted-ip]" : m.Value);
+        // Addresses inside a server setting (a subnet, a proxy, a URL in a note) are shown with the hosts scope.
+        // Addresses of people in logs and activity stay hidden whatever the scopes.
+        if (!(inSettings && token.HasScope(Scopes.Hosts)))
+        {
+            s = IPv4().Replace(s, m => IsHarmlessIp(m.Value) || LooksLikeVersion(s, m) || IsStandardRange(s, m) ? m.Value : "[redacted-ip]");
+            s = IPv6().Replace(s, m => LooksLikeIPv6(m.Value) ? "[redacted-ip]" : m.Value);
+        }
 
         if (!token.HasScope(Scopes.Paths))
         {
             s = HideServerPaths(s);
+        }
+
+        // Host names of your own services (seerr, a public domain, a mail server) in addresses. Well-known public
+        // services stay, so "could not reach api.themoviedb.org" is still readable. The hosts scope shows them all.
+        if (!token.HasScope(Scopes.Hosts))
+        {
+            s = UrlHost().Replace(s, m => IsHarmlessHost(m.Groups[2].Value) ? m.Value : m.Groups[1].Value + "[redacted-host]");
         }
 
         if (!token.HasScope(Scopes.Usernames))
@@ -206,6 +233,14 @@ public partial class Redactor
                 if (u.Username is { Length: >= 3 } name)
                 {
                     s = Regex.Replace(s, @"(?<![\w-])" + Regex.Escape(name) + @"(?![\w-])", Alias(u.Id), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+                }
+                else if (u.Username is { Length: > 0 } shortName)
+                {
+                    // A one- or two-letter name would turn ordinary words into stand-ins everywhere, so it is replaced
+                    // only where it is clearly a name: in quotes, or after "user", "for", "by" and similar words.
+                    var n = Regex.Escape(shortName);
+                    s = Regex.Replace(s, @"([""'])" + n + @"\1", m => m.Groups[1].Value + Alias(u.Id) + m.Groups[1].Value, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+                    s = Regex.Replace(s, @"(?i)\b((?:user(?:name)?|for|by|of|account|logged in as|signed in as)\s*[:=]?\s+)" + n + @"(?![\w-])", m => m.Groups[1].Value + Alias(u.Id), RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
                 }
             }
 
@@ -258,7 +293,8 @@ public partial class Redactor
                     return JsonValue.Create(Describe(str, key, "email"));
                 }
 
-                if ((key is null || !VersionName().IsMatch(key)) && IPv4Cidr().IsMatch(str.Trim()) && !IsHarmlessIp(str.Trim().Split('/')[0]))
+                if ((key is null || !VersionName().IsMatch(key)) && IPv4Cidr().IsMatch(str.Trim()) && !IsHarmlessIp(str.Trim().Split('/')[0])
+                    && !StandardRanges.Contains(str.Trim()) && !token.HasScope(Scopes.Hosts))
                 {
                     return JsonValue.Create(Describe(str, key, "ip"));
                 }
@@ -292,7 +328,7 @@ public partial class Redactor
                     return JsonValue.Create(Describe(str, key, "path"));
                 }
 
-                var redacted = Text(str, token);
+                var redacted = Text(str, token, inSettings: true);
                 return redacted == str ? v : JsonValue.Create(redacted);
             default:
                 return node;
@@ -349,8 +385,36 @@ public partial class Redactor
         }
 
         var before = text.Substring(Math.Max(0, m.Index - 12), Math.Min(12, m.Index));
-        return VersionBefore().IsMatch(before);
+        if (VersionBefore().IsMatch(before))
+        {
+            return true;
+        }
+
+        // Jellyfin logs every plugin as: Loaded plugin: "Name" "12.4.0.0" (the version is the last thing on the line).
+        var lineStart = text.LastIndexOf('\n', Math.Max(0, m.Index - 1)) + 1;
+        var lineEnd = text.IndexOf('\n', m.Index);
+        var line = text[lineStart..(lineEnd < 0 ? text.Length : lineEnd)].TrimEnd('\r');
+        return LoadedPluginLine().IsMatch(line) && line.EndsWith(m.Value, StringComparison.Ordinal) || LoadedPluginLine().IsMatch(line) && line.EndsWith(m.Value + "\"", StringComparison.Ordinal);
     }
+
+    /// <summary>The standard private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16...) say nothing about this network.</summary>
+    private static bool IsStandardRange(string text, Match m)
+    {
+        var end = m.Index + m.Length;
+        if (end >= text.Length || text[end] != '/')
+        {
+            return false;
+        }
+
+        var digits = new string(text[(end + 1)..].TakeWhile(char.IsAsciiDigit).ToArray());
+        return StandardRanges.Contains(m.Value + "/" + digits);
+    }
+
+    private static readonly HashSet<string> StandardRanges = new(StringComparer.Ordinal) { "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "127.0.0.0/8" };
+
+    /// <summary>Long enough, and a mix that real words and CSS names don't have: letters with digits or with both cases.</summary>
+    private static bool LooksLikeTokenText(string v) =>
+        v.Length >= 24 && v.Any(char.IsAsciiLetter) && (v.Any(char.IsAsciiDigit) || (v.Any(char.IsAsciiLetterUpper) && v.Any(char.IsAsciiLetterLower)));
 
     /// <summary>Replaces the server's own folders (data, config, cache, logs, program, web, libraries) with labels.</summary>
     private string HideServerPaths(string s)
@@ -416,13 +480,33 @@ public partial class Redactor
     [GeneratedRegex(@"jfaa_[A-Za-z0-9_\-]{10,}")]
     private static partial Regex AgentSecret();
 
+    [GeneratedRegex(@"(?i)\b(https?://)([A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?)*)(?=[:/\s""'?#<>)\],;]|$)")]
+    private static partial Regex UrlHost();
+
+    private static bool IsHarmlessHost(string host) =>
+        host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || IsPublicHost(host) || System.Net.IPAddress.TryParse(host, out _);
+
+    [GeneratedRegex(@"(?i)(site|public|publishable|sitekey)_?key$")]
+    private static partial Regex PublicKeyName();
+
+    [GeneratedRegex(@"(?i)\bLoaded plugin:")]
+    private static partial Regex LoadedPluginLine();
+
     [GeneratedRegex(@"\beyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}")]
     private static partial Regex Jwt();
 
-    [GeneratedRegex(@"(#)[A-Za-z0-9_\-.~%]{16,}")]
+    // Only after a URL or path with no spaces in it (so CSS ids such as "div#header-wrapper" and "a #id" are left alone).
+    [GeneratedRegex(@"((?:https?://|/)[^\s""'#<>]*(?:#|%23|\\u0023))([A-Za-z0-9_\-.~%]{24,})")]
     private static partial Regex UrlFragment();
 
-    [GeneratedRegex(@"(?i)([?&;](?:token|code|key|reset|ticket|sig|signature|auth|secret|hash)=)[^\s&""'#]+")]
+    [GeneratedRegex(@"(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{40,64}(?![A-Za-z0-9_\-])")]
+    private static partial Regex BareToken();
+
+    // "temporary password for bob is X", "New password for bob: X", "password was set to X", "reset code is 482913".
+    [GeneratedRegex(@"(?i)\b((?:(?:temporary|temp|new|reset|one-time|admin)\s+)?(?:(?:password|passwd|passphrase)(?:\s+(?:for|of)\s+\S+)?\s*(?:(?:was|is|will be)\s+(?:set|changed)\s+to|is|was|will be|=|:)|(?:pin|code)(?:\s+(?:for|of)\s+\S+)?\s+(?:(?:was|is|will be)\s+(?:set|changed)\s+to|is|was|will be))\s*:?\s*)(?!\[redacted)[^\s,;]+")]
+    private static partial Regex SentenceSecret();
+
+    [GeneratedRegex(@"(?i)([?&](?:token|code|key|reset|ticket|sig|signature|auth|secret|hash|pw|pwd|pass|password|passwd|pin)=)[^\s&""'#]+")]
     private static partial Regex LinkSecretParam();
 
     // A whole token used as the user part of a URL, such as https://ghp_xxx@github.com.
@@ -430,7 +514,7 @@ public partial class Redactor
     private static partial Regex UrlTokenUser();
 
     // "Password":"two words", \"AccessToken\":\"...\" (also escaped JSON inside log lines).
-    [GeneratedRegex(@"(?i)(\\?""[\w\-]*(?:pass(?:word|wd|phrase)?|pwd|pw|pin|secret|token|api_?key|cookie|authorization|credential)[\w\-]*\\?""\s*:\s*\\?"")(?:[^""\\]|\\[^""])*")]
+    [GeneratedRegex(@"(?i)(\\?""(?:[\w\-]*(?:pass(?:word|wd|phrase)?|pwd|secret|token|api_?key|cookie|authorization|credential)(?![\w\-]*(?:type|method|length|count|policy|header|format|expir\w*)\\?"")[\w\-]*|pw|pin|pin_?code)\\?""\s*:\s*\\?"")(?:[^""\\]|\\[^""])*")]
     private static partial Regex QuotedSecret();
 
     // Authorization: Basic ..., Cookie: ..., Set-Cookie: ..., Proxy-Authorization: ...
@@ -443,7 +527,7 @@ public partial class Redactor
     [GeneratedRegex(@"(?i)((?:\b(?:Token|api_key|ApiKey|access_token|X-Emby-Token|X-MediaBrowser-Token|X-Api-Key|X-Agent-Token)\s*[=:]\s*""?)|\bBearer\s+)[A-Za-z0-9._\-+/=]{8,}")]
     private static partial Regex AuthHeader();
 
-    [GeneratedRegex(@"(?i)\b((?:password|passwd|passphrase|pwd|pw|pin|secret|client_secret|apikey|api_key|private_key|session_key|smtp_?pass\w*|\w*_token|access_?token|refresh_?token|id_?token|auth_?token|accesskey|secretkey)\s*[""']?\s*[=:]\s*)(?:""[^""\n]*""|'[^'\n]*'|[^\s""'&,;]+)")]
+    [GeneratedRegex(@"(?i)\b((?:password|passwd|passphrase|pwd|secret|client_secret|apikey|api_key|private_key|session_key|smtp_?pass\w*|\w*_token|access_?token|refresh_?token|id_?token|auth_?token|accesskey|secretkey)\s*[""']?\s*[=:]\s*)(?:""[^""\n]*""|'[^'\n]*'|[^\s""'&,;]+)")]
     private static partial Regex KeyValueSecret();
 
     [GeneratedRegex(@"[A-Za-z0-9._%+\-]+(?:@|%40|%2540|&#64;|&#x40;|&commat;|\\u0040|\\x40)[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", RegexOptions.IgnoreCase)]
