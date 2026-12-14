@@ -38,7 +38,9 @@
                 #AgentAccessPage .aa-btns { margin-top: .7em; display: flex; flex-wrap: wrap; gap: .5em; align-items: center; }
                 #AgentAccessPage .aa-btns button { margin: 0; }
                 #AgentAccessPage .aa-btns input, #AgentAccessPage .aa-btns select { flex: 1 1 12em; }
-                #AgentAccessPage .aa-pill { display: inline-block; padding: .05em .6em; border-radius: 1em; font-size: .8em; margin: 0 .3em .2em 0; vertical-align: middle; background: rgba(255,255,255,.12); }
+                #AgentAccessPage table.aa-table td:nth-child(1), #AgentAccessPage table.aa-table td:nth-child(4), #AgentAccessPage table.aa-table td:nth-child(5) { white-space: nowrap; }
+                #AgentAccessPage table.aa-table td:nth-child(2) { overflow-wrap: normal; word-break: normal; }
+                #AgentAccessPage .aa-pill { white-space: nowrap; display: inline-block; padding: .05em .6em; border-radius: 1em; font-size: .8em; margin: 0 .3em .2em 0; vertical-align: middle; background: rgba(255,255,255,.12); }
                 #AgentAccessPage .aa-pill.aa-sens { background: rgba(224,160,48,.25); }
                 #AgentAccessPage .aa-pill.Pending, #AgentAccessPage .aa-pill.Running { background: var(--aa-warn); color: #000; }
                 #AgentAccessPage .aa-pill.Done, #AgentAccessPage .aa-pill.Active, #AgentAccessPage .aa-pill.allowed { background: var(--aa-good); color: #000; }
