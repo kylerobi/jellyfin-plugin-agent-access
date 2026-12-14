@@ -1,0 +1,20 @@
+[
+  {
+    "guid": "7b04564c-354b-4c2b-b0f6-e496908cb81a",
+    "name": "Agent Access",
+    "description": "Gives AI assistants and scripts their own revocable, low-power API token. Each token reads only what you allow (basic server, plugin, task and library info by default; logs, activity, sessions, users, settings and paths only when you allow them, optionally for a limited time), with passwords, keys, emails and IP addresses always blanked out. A token can only propose changes: each one waits in the Dashboard with a before/after view and runs with your own sign-in when you approve it. Tokens expire, can be limited to IP addresses, are rate limited, and every request is in an audit log. One click pauses all access.",
+    "overview": "Safe, approval-based API access for AI assistants and scripts.",
+    "owner": "kylerobi",
+    "category": "General",
+    "versions": [
+      {
+        "version": "0.1.0.102",
+        "changelog": "Beta. See https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/tag/beta-0.1.0.102",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-0.1.0.102/agent-access_0.1.0.102.zip",
+        "checksum": "e008c7ef0660e3adb01c728771fac7e4",
+        "timestamp": "2026-12-14T04:07:31Z"
+      }
+    ]
+  }
+]
