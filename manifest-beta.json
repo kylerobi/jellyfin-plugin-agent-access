@@ -1,0 +1,116 @@
+[
+  {
+    "guid": "7b04564c-354b-4c2b-b0f6-e496908cb81a",
+    "name": "Agent Access",
+    "description": "Gives AI assistants and scripts their own revocable, low-power API token. Each token reads only what you allow (basic server, plugin, task and library info by default; logs, activity, sessions, users, settings and paths only when you allow them, optionally for a limited time), with passwords, keys, emails and IP addresses always blanked out. A token can only propose changes: each one waits in the Dashboard with a before/after view and runs with your own sign-in when you approve it. Tokens expire, can be limited to IP addresses, are rate limited, and every request is in an audit log. One click pauses all access.",
+    "overview": "Safe, approval-based API access for AI assistants and scripts.",
+    "owner": "kylerobi",
+    "category": "General",
+    "versions": [
+      {
+        "version": "0.1.0.115",
+        "changelog": "- Add Agent Access plugin: scoped agent tokens, redacted reads, approval queue, audit log\n- Dashboard: keep audit log times, results and addresses on one line\n- Show waiting proposals on the admin's avatar and in the profile menu\n- Plugins that keep email addresses (Account Requests, Password Reset) can never be read, changed or called by a token.\n- Plugin settings can be read only for plugins ticked in Settings.\n- Email addresses are also blanked out when written as %40, &#64; or \\u0040.\n- Hidden settings now say what kind of value they hide and whether it looks right (for example \"email, INVALID\" or \"secret, 35 chars, spaces at start or end\"), without showing the value\n- Account Requests and Password Reset settings can be read when ticked in Settings, with every address, user name, password and key hidden; changes to them stay blocked\n- Proposals that install plugins, add plugin repositories, change scripts/CSS/HTML the web client loads, or make someone an administrator are refused unless allowed in Settings, and always carry a red warning\n- Device names get stand-ins (device-xxxx) like user names, unless real names are allowed\n- New install-locked.sh lets an assistant use a token without being able to read it\n- Long settings in the approval view scroll instead of stretching the page\n- Every proposal must say what it runs, why, and which sensitive information it needs; the approval card shows these as their own sections, plus anything sensitive Agent Access notices itself\n- A proposal can hold up to 10 steps that run in order on approval and stop at the first failure, with each step's result shown\n- ...and 19 smaller changes.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-0.1.0.115/agent-access_0.1.0.115.zip",
+        "checksum": "ea0b6553c4b8034d81d248741eca4cc1",
+        "timestamp": "2026-12-14T07:20:06Z"
+      },
+      {
+        "version": "0.1.0.114",
+        "changelog": "- Add Agent Access plugin: scoped agent tokens, redacted reads, approval queue, audit log\n- Dashboard: keep audit log times, results and addresses on one line\n- Show waiting proposals on the admin's avatar and in the profile menu\n- Plugins that keep email addresses (Account Requests, Password Reset) can never be read, changed or called by a token.\n- Plugin settings can be read only for plugins ticked in Settings.\n- Email addresses are also blanked out when written as %40, &#64; or \\u0040.\n- Hidden settings now say what kind of value they hide and whether it looks right (for example \"email, INVALID\" or \"secret, 35 chars, spaces at start or end\"), without showing the value\n- Account Requests and Password Reset settings can be read when ticked in Settings, with every address, user name, password and key hidden; changes to them stay blocked\n- Proposals that install plugins, add plugin repositories, change scripts/CSS/HTML the web client loads, or make someone an administrator are refused unless allowed in Settings, and always carry a red warning\n- Device names get stand-ins (device-xxxx) like user names, unless real names are allowed\n- New install-locked.sh lets an assistant use a token without being able to read it\n- Long settings in the approval view scroll instead of stretching the page\n- Every proposal must say what it runs, why, and which sensitive information it needs; the approval card shows these as their own sections, plus anything sensitive Agent Access notices itself\n- A proposal can hold up to 10 steps that run in order on approval and stop at the first failure, with each step's result shown\n- ...and 15 smaller changes.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-0.1.0.114/agent-access_0.1.0.114.zip",
+        "checksum": "6094714f493d9781ef493f6b4713c8eb",
+        "timestamp": "2026-12-14T07:02:08Z"
+      },
+      {
+        "version": "0.1.0.113",
+        "changelog": "- Add Agent Access plugin: scoped agent tokens, redacted reads, approval queue, audit log\n- Dashboard: keep audit log times, results and addresses on one line\n- Show waiting proposals on the admin's avatar and in the profile menu\n- Plugins that keep email addresses (Account Requests, Password Reset) can never be read, changed or called by a token.\n- Plugin settings can be read only for plugins ticked in Settings.\n- Email addresses are also blanked out when written as %40, &#64; or \\u0040.\n- Hidden settings now say what kind of value they hide and whether it looks right (for example \"email, INVALID\" or \"secret, 35 chars, spaces at start or end\"), without showing the value\n- Account Requests and Password Reset settings can be read when ticked in Settings, with every address, user name, password and key hidden; changes to them stay blocked\n- Proposals that install plugins, add plugin repositories, change scripts/CSS/HTML the web client loads, or make someone an administrator are refused unless allowed in Settings, and always carry a red warning\n- Device names get stand-ins (device-xxxx) like user names, unless real names are allowed\n- New install-locked.sh lets an assistant use a token without being able to read it\n- Long settings in the approval view scroll instead of stretching the page\n- Every proposal must say what it runs, why, and which sensitive information it needs; the approval card shows these as their own sections, plus anything sensitive Agent Access notices itself\n- A proposal can hold up to 10 steps that run in order on approval and stop at the first failure, with each step's result shown\n- ...and 13 smaller changes.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-0.1.0.113/agent-access_0.1.0.113.zip",
+        "checksum": "139be45574814558cd78e8b8d899b654",
+        "timestamp": "2026-12-14T06:55:24Z"
+      },
+      {
+        "version": "0.1.0.112",
+        "changelog": "- Add Agent Access plugin: scoped agent tokens, redacted reads, approval queue, audit log\n- Dashboard: keep audit log times, results and addresses on one line\n- Show waiting proposals on the admin's avatar and in the profile menu\n- Plugins that keep email addresses (Account Requests, Password Reset) can never be read, changed or called by a token.\n- Plugin settings can be read only for plugins ticked in Settings.\n- Email addresses are also blanked out when written as %40, &#64; or \\u0040.\n- Hidden settings now say what kind of value they hide and whether it looks right (for example \"email, INVALID\" or \"secret, 35 chars, spaces at start or end\"), without showing the value\n- Account Requests and Password Reset settings can be read when ticked in Settings, with every address, user name, password and key hidden; changes to them stay blocked\n- Proposals that install plugins, add plugin repositories, change scripts/CSS/HTML the web client loads, or make someone an administrator are refused unless allowed in Settings, and always carry a red warning\n- Device names get stand-ins (device-xxxx) like user names, unless real names are allowed\n- New install-locked.sh lets an assistant use a token without being able to read it\n- Long settings in the approval view scroll instead of stretching the page\n- Every proposal must say what it runs, why, and which sensitive information it needs; the approval card shows these as their own sections, plus anything sensitive Agent Access notices itself\n- A proposal can hold up to 10 steps that run in order on approval and stop at the first failure, with each step's result shown\n- ...and 7 smaller changes.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-0.1.0.112/agent-access_0.1.0.112.zip",
+        "checksum": "06b97a9b6bb84ed7e8ddacceea7f743a",
+        "timestamp": "2026-12-14T06:40:56Z"
+      },
+      {
+        "version": "0.1.0.111",
+        "changelog": "- Add Agent Access plugin: scoped agent tokens, redacted reads, approval queue, audit log\n- Dashboard: keep audit log times, results and addresses on one line\n- Show waiting proposals on the admin's avatar and in the profile menu\n- Plugins that keep email addresses (Account Requests, Password Reset) can never be read, changed or called by a token.\n- Plugin settings can be read only for plugins ticked in Settings.\n- Email addresses are also blanked out when written as %40, &#64; or \\u0040.\n- Hidden settings now say what kind of value they hide and whether it looks right (for example \"email, INVALID\" or \"secret, 35 chars, spaces at start or end\"), without showing the value\n- Account Requests and Password Reset settings can be read when ticked in Settings, with every address, user name, password and key hidden; changes to them stay blocked\n- Proposals that install plugins, add plugin repositories, change scripts/CSS/HTML the web client loads, or make someone an administrator are refused unless allowed in Settings, and always carry a red warning\n- Device names get stand-ins (device-xxxx) like user names, unless real names are allowed\n- New install-locked.sh lets an assistant use a token without being able to read it\n- Long settings in the approval view scroll instead of stretching the page\n- Every proposal must say what it runs, why, and which sensitive information it needs; the approval card shows these as their own sections, plus anything sensitive Agent Access notices itself\n- A proposal can hold up to 10 steps that run in order on approval and stop at the first failure, with each step's result shown\n- ...and 6 smaller changes.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-0.1.0.111/agent-access_0.1.0.111.zip",
+        "checksum": "4a5b75601fc1ecc1a731a51e8c93e13b",
+        "timestamp": "2026-12-14T06:30:25Z"
+      },
+      {
+        "version": "0.1.0.110",
+        "changelog": "- Add Agent Access plugin: scoped agent tokens, redacted reads, approval queue, audit log\n- Dashboard: keep audit log times, results and addresses on one line\n- Show waiting proposals on the admin's avatar and in the profile menu\n- Plugins that keep email addresses (Account Requests, Password Reset) can never be read, changed or called by a token.\n- Plugin settings can be read only for plugins ticked in Settings.\n- Email addresses are also blanked out when written as %40, &#64; or \\u0040.\n- Hidden settings now say what kind of value they hide and whether it looks right (for example \"email, INVALID\" or \"secret, 35 chars, spaces at start or end\"), without showing the value\n- Account Requests and Password Reset settings can be read when ticked in Settings, with every address, user name, password and key hidden; changes to them stay blocked\n- Proposals that install plugins, add plugin repositories, change scripts/CSS/HTML the web client loads, or make someone an administrator are refused unless allowed in Settings, and always carry a red warning\n- Device names get stand-ins (device-xxxx) like user names, unless real names are allowed\n- New install-locked.sh lets an assistant use a token without being able to read it\n- Long settings in the approval view scroll instead of stretching the page\n- Every proposal must say what it runs, why, and which sensitive information it needs; the approval card shows these as their own sections, plus anything sensitive Agent Access notices itself\n- A proposal can hold up to 10 steps that run in order on approval and stop at the first failure, with each step's result shown\n- ...and 5 smaller changes.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-0.1.0.110/agent-access_0.1.0.110.zip",
+        "checksum": "293215b45c9dda2e0d08b693ab2a1d0a",
+        "timestamp": "2026-12-14T06:07:39Z"
+      },
+      {
+        "version": "0.1.0.109",
+        "changelog": "- Add Agent Access plugin: scoped agent tokens, redacted reads, approval queue, audit log\n- Dashboard: keep audit log times, results and addresses on one line\n- Show waiting proposals on the admin's avatar and in the profile menu\n- Plugins that keep email addresses (Account Requests, Password Reset) can never be read, changed or called by a token.\n- Plugin settings can be read only for plugins ticked in Settings.\n- Email addresses are also blanked out when written as %40, &#64; or \\u0040.\n- Hidden settings now say what kind of value they hide and whether it looks right (for example \"email, INVALID\" or \"secret, 35 chars, spaces at start or end\"), without showing the value\n- Account Requests and Password Reset settings can be read when ticked in Settings, with every address, user name, password and key hidden; changes to them stay blocked\n- Proposals that install plugins, add plugin repositories, change scripts/CSS/HTML the web client loads, or make someone an administrator are refused unless allowed in Settings, and always carry a red warning\n- Device names get stand-ins (device-xxxx) like user names, unless real names are allowed\n- New install-locked.sh lets an assistant use a token without being able to read it\n- Long settings in the approval view scroll instead of stretching the page\n- Every proposal must say what it runs, why, and which sensitive information it needs; the approval card shows these as their own sections, plus anything sensitive Agent Access notices itself\n- A proposal can hold up to 10 steps that run in order on approval and stop at the first failure, with each step's result shown\n- Scope requests need a reason of at least a sentence",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-0.1.0.109/agent-access_0.1.0.109.zip",
+        "checksum": "ead5df3133ad14c521fe293040b9c703",
+        "timestamp": "2026-12-14T05:54:38Z"
+      },
+      {
+        "version": "0.1.0.108",
+        "changelog": "- Add Agent Access plugin: scoped agent tokens, redacted reads, approval queue, audit log\n- Dashboard: keep audit log times, results and addresses on one line\n- Show waiting proposals on the admin's avatar and in the profile menu\n- Plugins that keep email addresses (Account Requests, Password Reset) can never be read, changed or called by a token.\n- Plugin settings can be read only for plugins ticked in Settings.\n- Email addresses are also blanked out when written as %40, &#64; or \\u0040.\n- Hidden settings now say what kind of value they hide and whether it looks right (for example \"email, INVALID\" or \"secret, 35 chars, spaces at start or end\"), without showing the value\n- Account Requests and Password Reset settings can be read when ticked in Settings, with every address, user name, password and key hidden; changes to them stay blocked\n- Proposals that install plugins, add plugin repositories, change scripts/CSS/HTML the web client loads, or make someone an administrator are refused unless allowed in Settings, and always carry a red warning\n- Device names get stand-ins (device-xxxx) like user names, unless real names are allowed\n- New install-locked.sh lets an assistant use a token without being able to read it\n- Long settings in the approval view scroll instead of stretching the page",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-0.1.0.108/agent-access_0.1.0.108.zip",
+        "checksum": "b98dd582913457432a9b2ea9df77ed60",
+        "timestamp": "2026-12-14T05:48:20Z"
+      },
+      {
+        "version": "0.1.0.107",
+        "changelog": "- Add Agent Access plugin: scoped agent tokens, redacted reads, approval queue, audit log\n- Dashboard: keep audit log times, results and addresses on one line\n- Show waiting proposals on the admin's avatar and in the profile menu\n- Plugins that keep email addresses (Account Requests, Password Reset) can never be read, changed or called by a token.\n- Plugin settings can be read only for plugins ticked in Settings.\n- Email addresses are also blanked out when written as %40, &#64; or \\u0040.\n- Hidden settings now say what kind of value they hide and whether it looks right (for example \"email, INVALID\" or \"secret, 35 chars, spaces at start or end\"), without showing the value\n- Account Requests and Password Reset settings can be read when ticked in Settings, with every address, user name, password and key hidden; changes to them stay blocked",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-0.1.0.107/agent-access_0.1.0.107.zip",
+        "checksum": "659ecaa0bae1127b78b8c99cf91b5e60",
+        "timestamp": "2026-12-14T05:36:03Z"
+      },
+      {
+        "version": "0.1.0.106",
+        "changelog": "- Add Agent Access plugin: scoped agent tokens, redacted reads, approval queue, audit log\n- Dashboard: keep audit log times, results and addresses on one line\n- Show waiting proposals on the admin's avatar and in the profile menu\n- Plugins that keep email addresses (Account Requests, Password Reset) can never be read, changed or called by a token.\n- Plugin settings can be read only for plugins ticked in Settings.\n- Email addresses are also blanked out when written as %40, &#64; or \\u0040.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-0.1.0.106/agent-access_0.1.0.106.zip",
+        "checksum": "b144bd2972e63d7ff567470ca8aeb1c0",
+        "timestamp": "2026-12-14T05:23:27Z"
+      },
+      {
+        "version": "0.1.0.104",
+        "changelog": "Beta. See https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/tag/beta-0.1.0.104",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-0.1.0.104/agent-access_0.1.0.104.zip",
+        "checksum": "530ad24615a8d6096aa9f02bf0353e33",
+        "timestamp": "2026-12-14T04:37:16Z"
+      },
+      {
+        "version": "0.1.0.103",
+        "changelog": "- Audit log: time, result and address stay on one line",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-0.1.0.103/agent-access_0.1.0.103.zip",
+        "checksum": "76fafb71f12e1520d131f1922d3bb5be",
+        "timestamp": "2026-12-14T04:13:08Z"
+      },
+      {
+        "version": "0.1.0.102",
+        "changelog": "First beta: gives scripts and AI agents a scoped, revocable token for the Jellyfin API. Sensitive data needs scopes an administrator grants, values are redacted, changes wait for approval in the Dashboard, and every request is logged.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-0.1.0.102/agent-access_0.1.0.102.zip",
+        "checksum": "e008c7ef0660e3adb01c728771fac7e4",
+        "timestamp": "2026-12-14T04:07:31Z"
+      }
+    ]
+  }
+]
