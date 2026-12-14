@@ -329,7 +329,7 @@ public class AdminController : ControllerBase
         foreach (var step in running.AllSteps())
         {
             refusal = ChangePolicy.Refuse(step.Method, step.Path, step.Body, Config.ExtraBlockedPaths);
-            if (refusal is null && !Config.AllowCodeChanges && _reader.CodeRisk(step.Method, step.Path, step.Body) is { } risk)
+            if (refusal is null && !ServerReader.CodeChangeAllowed(Config, step.Method, step.Path) && _reader.CodeRisk(step.Method, step.Path, step.Body) is { } risk)
             {
                 refusal = risk + " Proposals like this are turned off in Settings.";
             }

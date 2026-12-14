@@ -82,6 +82,8 @@ public class AgentApiController : ControllerBase
             "GET /AgentAccess/Api/Me",
             "GET /AgentAccess/Api/System                         (system)",
             "GET /AgentAccess/Api/Plugins                        (plugins)",
+            "GET /AgentAccess/Api/Repositories                   (plugins) — the plugin repository list, in the form POST /Repositories takes back",
+            "GET /AgentAccess/Api/Packages?search=               (plugins) — plugins offered by those repositories, with installed version, update flag and the ready-made install call",
             "GET /AgentAccess/Api/Tasks                          (tasks)",
             "GET /AgentAccess/Api/Libraries                      (libraries)",
             "GET /AgentAccess/Api/Items?search=&type=&libraryId=&missingPrimary=true&start=0&limit=50   (items)",
@@ -106,11 +108,12 @@ public class AgentApiController : ControllerBase
         },
         Rules = new[]
         {
+            "Paths may use percent-encoding for spaces and other ordinary characters, e.g. POST /Packages/Installed/Custom%20Tabs?assemblyGuid=<guid>&version=<version> installs or updates a catalog plugin; GET /Packages gives the exact call. To add a repository, POST /Repositories with the whole list from GET /Repositories plus the new entry (sending only the new one removes the others). Both need the administrator to allow plugin installs in Settings, and a plugin install needs a Jellyfin restart afterwards.",
             "A proposal is a Jellyfin API call (POST, PUT, DELETE or PATCH, path relative to the server root). It runs only after the administrator approves it, with their sign-in, and you can read its result afterwards.",
             "To change settings, send the whole settings object you read from Config, with your edits. Hidden values read as __REDACTED:kind, notes__ (for example __REDACTED:email, valid__ or __REDACTED:secret, set, 35 chars, SPACES at start or end__): they describe the value without showing it, and are not the real value. Sending any __REDACTED...__ value back keeps the value on the server as it is.",
             "Sign-in, passwords, API keys, first-run setup, backups and Agent Access itself can never be proposed. Code-running changes (plugin installs, repositories, CSS/HTML/scripts the web client loads, making administrators) and destructive changes (deletes, shutdown, disabling users) are refused unless the administrator turned them on.",
             "Plugin settings can be read only for plugins the administrator allowed. For plugins that keep email addresses (Account Requests, Password Reset), user names, sender names and mail servers are blanked too. Email addresses, passwords, keys and tokens are blanked out everywhere; private server addresses are hidden unless the token has the hosts scope.",
-            "Every refusal is JSON: { code, error, adminSetting?, received?, next? }. code is stable (missing_token, token_in_address, invalid_token, token_paused, token_revoked, token_expired, access_paused, address_not_allowed, rate_limited, locked_out, scope_missing, read_only_token, too_large, plugin_not_found, plugin_not_loaded, plugin_settings_not_ticked, plugin_settings_this_plugin, plugin_has_no_settings, plugin_settings_unavailable, plugin_settings_unreadable, unknown_scope, unknown_endpoint, proposal_blocked, code_changes_disabled, destructive_changes_disabled, invalid_request, not_found, conflict, too_many); adminSetting names the exact place the administrator changes it; received shows what the plugin understood from your request.",
+            "Every refusal is JSON: { code, error, adminSetting?, received?, next? }. code is stable (missing_token, token_in_address, invalid_token, token_paused, token_revoked, token_expired, access_paused, address_not_allowed, rate_limited, locked_out, scope_missing, read_only_token, too_large, plugin_not_found, plugin_not_loaded, plugin_settings_not_ticked, plugin_settings_this_plugin, plugin_has_no_settings, plugin_settings_unavailable, plugin_settings_unreadable, unknown_scope, unknown_endpoint, proposal_blocked, code_changes_disabled, plugin_installs_disabled, destructive_changes_disabled, invalid_request, not_found, conflict, too_many); adminSetting names the exact place the administrator changes it; received shows what the plugin understood from your request.",
             "Every proposal needs, in plain words: a title; a description of what it runs; the reason it is needed; and sensitiveInfo, listing any sensitive information it needs or touches (user accounts, hidden settings, file paths, logs, personal data), or [] if none. That is what the administrator reads before approving.",
         },
         Scopes = Scopes.All.Select(s => new { s.Key, s.Label, s.Description, s.Sensitive }),
@@ -123,6 +126,15 @@ public class AgentApiController : ControllerBase
     [HttpGet("Plugins")]
     [AgentScope(Scopes.Plugins)]
     public object Plugins() => _reader.Plugins(Token);
+
+    [HttpGet("Repositories")]
+    [AgentScope(Scopes.Plugins)]
+    public IActionResult Repositories() => Json(_reader.Repositories(Token));
+
+    [HttpGet("Packages")]
+    [AgentScope(Scopes.Plugins)]
+    public async Task<IActionResult> Packages([FromQuery] string? search = null, CancellationToken ct = default) =>
+        Ok(await _reader.Packages(Token, search, ct).ConfigureAwait(false));
 
     [HttpGet("Tasks")]
     [AgentScope(Scopes.Tasks)]
@@ -330,11 +342,14 @@ public class AgentApiController : ControllerBase
                 ? AgentError.SettingsPage + " → Settings → Also never allow proposals to these API paths (built-in blocks can't be removed)"
                 : null;
             var codeRisk = refusal is null ? _reader.CodeRisk(method, path, json) : null;
-            if (refusal is null && codeRisk is not null && !config.AllowCodeChanges)
+            if (refusal is null && codeRisk is not null && !ServerReader.CodeChangeAllowed(config, method, path))
             {
+                var install = ServerReader.IsPluginInstall(method, path);
                 refusal = codeRisk + " Proposals like this are turned off (Agent Access → Settings).";
-                refusalCode = "code_changes_disabled";
-                refusalSetting = AgentError.SettingsPage + " → Settings → Allow proposals that install plugins, add plugin repositories, change scripts, CSS or HTML…";
+                refusalCode = install ? "plugin_installs_disabled" : "code_changes_disabled";
+                refusalSetting = install
+                    ? AgentError.SettingsPage + " → Settings → Allow proposals that install or update plugins and change plugin repositories"
+                    : AgentError.SettingsPage + " → Settings → Allow proposals that install plugins, add plugin repositories, change scripts, CSS or HTML…";
             }
 
             var harm = refusal is null ? ChangePolicy.Destructive(method, path, json) : null;
@@ -351,7 +366,8 @@ public class AgentApiController : ControllerBase
                 return BadRequest(AgentError.Make(refusalCode, label + refusal, refusalSetting, new { step = i + 1, method, path }));
             }
 
-            if (codeRisk is not null)
+            // Installs and repository changes get their own, more specific line below.
+            if (codeRisk is not null && !(ServerReader.IsPluginInstall(method, path) && !ChangePolicy.Normalise(ChangePolicy.Split(path).Path).Equals("/System/Configuration", StringComparison.OrdinalIgnoreCase)))
             {
                 noticed.Add(label + codeRisk);
             }
@@ -365,6 +381,24 @@ public class AgentApiController : ControllerBase
             if (normal.StartsWith("/Users", StringComparison.OrdinalIgnoreCase))
             {
                 noticed.Add(label + "Changes a user account or its permissions.");
+            }
+
+            if (_reader.RepositoryChanges(method, path, json) is { } repoNote)
+            {
+                noticed.Add(label + repoNote);
+            }
+
+            if (_reader.TaskCall(method, path) is { } taskNote)
+            {
+                noticed.Add(label + taskNote);
+            }
+
+            if (ChangePolicy.Normalise(normal).StartsWith("/Packages/Installed/", StringComparison.OrdinalIgnoreCase))
+            {
+                var q = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(ChangePolicy.Split(path).Query is { Length: > 0 } qs ? "?" + qs.TrimStart('?') : string.Empty);
+                var version = q.TryGetValue("version", out var vv) ? " version " + vv.ToString() : " (newest compatible version)";
+                var repo = q.TryGetValue("repositoryUrl", out var rv) ? " from " + rv.ToString() : " from the repositories already on the server";
+                noticed.Add(label + "Installs or updates the plugin " + ChangePolicy.Normalise(normal)["/Packages/Installed/".Length..] + version + repo + ". It runs with full control of the server. Jellyfin must restart before it is used (Dashboard → Restart).");
             }
 
             steps.Add(new ProposalStep

@@ -189,6 +189,8 @@
                     </div>
                     <div style="margin:1.2em 0 1.5em"><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="SetCode" data-key="AllowCodeChanges" /><span>Allow proposals that install plugins, add plugin repositories, change scripts, CSS or HTML that the web client loads, or make someone an administrator</span></label>
                     <div class="fieldDescription">Off is safest: approving one of these by mistake would run code on the server or in every user's browser. When on, they always come with a red warning and the whole body shown.</div></div>
+                    <div style="margin:0 0 1.5em"><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="SetInstalls" data-key="AllowPluginInstalls" /><span>Allow proposals that install or update plugins and change plugin repositories (without allowing other code changes)</span></label>
+                    <div class="fieldDescription">For asking an agent to update or add plugins. Each one still needs your approval, comes with a red warning, and names the plugin, version and source. Plugin installs need a Jellyfin restart. Agent Access itself can't be updated this way.</div></div>
                     <div style="margin:0 0 1.5em"><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="SetHarm" data-key="AllowDestructiveChanges" /><span>Allow proposals that delete things (media, libraries, users, devices, plugins), shut the server down or disable a user</span></label>
                     <div class="fieldDescription">Off is safest. When on, they come with a red "Destructive" warning.</div></div>
                     <div class="aa-field"><label for="SetBlocked">Also never allow proposals to these API paths</label><textarea id="SetBlocked" data-key="ExtraBlockedPaths" placeholder="/Library/VirtualFolders&#10;/System/Shutdown"></textarea><div class="fieldDescription">One per line, matched from the start of the path. Sign-in, passwords, API keys, first-run setup, backups and Agent Access itself are always blocked.</div></div>
@@ -332,6 +334,7 @@
                 if (/^\/System\/Configuration(\/[A-Za-z0-9_\-]+)?$/i.test(bare) || /^\/Plugins\/[0-9a-fA-F\-]{32,36}\/Configuration$/i.test(bare)) {
                     return { path: bare, part: null };
                 }
+                if (/^\/Repositories$/i.test(bare)) { return { path: '/Repositories', part: null }; }
                 var m = /^\/Users\/([0-9a-fA-F\-]{32,36})\/(Policy|Configuration)$/i.exec(bare);
                 if (m) { return { path: '/Users/' + m[1], part: m[2].toLowerCase() === 'policy' ? 'Policy' : 'Configuration' }; }
                 return null;

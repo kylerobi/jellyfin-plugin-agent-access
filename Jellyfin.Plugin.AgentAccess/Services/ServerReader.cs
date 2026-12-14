@@ -10,6 +10,7 @@ using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.AgentAccess.Data;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
+using MediaBrowser.Common.Updates;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Entities;
@@ -48,6 +49,7 @@ public class ServerReader
     private readonly IServerConfigurationManager _config;
     private readonly IApplicationPaths _paths;
     private readonly Redactor _redact;
+    private readonly IInstallationManager _installs;
     private readonly ILogger<ServerReader> _logger;
 
     public ServerReader(
@@ -61,6 +63,7 @@ public class ServerReader
         IServerConfigurationManager config,
         IApplicationPaths paths,
         Redactor redact,
+        IInstallationManager installs,
         ILogger<ServerReader> logger)
     {
         _host = host;
@@ -73,8 +76,82 @@ public class ServerReader
         _config = config;
         _paths = paths;
         _redact = redact;
+        _installs = installs;
         _logger = logger;
     }
+
+    /// <summary>The plugin repositories, as POST /Repositories expects them back (private hosts hidden unless the hosts scope).</summary>
+    public JsonNode? Repositories(AgentToken t)
+    {
+        var node = JsonSerializer.SerializeToNode(_config.Configuration.PluginRepositories);
+        return _redact.Settings(node, t, "repositories");
+    }
+
+    /// <summary>Plugins offered by the server's repositories, newest compatible versions first, with the install call for each.</summary>
+    public async Task<object> Packages(AgentToken t, string? search, CancellationToken ct)
+    {
+        var server = _host.ApplicationVersion;
+        var installed = _plugins.Plugins.GroupBy(p => p.Id).ToDictionary(g => g.Key, g => g.Max(p => p.Version));
+        var all = await _installs.GetAvailablePackages(ct).ConfigureAwait(false);
+        return all
+            .Where(p => string.IsNullOrWhiteSpace(search) || p.Name.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase))
+            .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(p =>
+            {
+                var versions = p.Versions
+                    .Where(v => !global::System.Version.TryParse(v.TargetAbi, out var abi) || abi <= server)
+                    .OrderByDescending(v => global::System.Version.TryParse(v.Version, out var x) ? x : new global::System.Version(0, 0))
+                    .ToList();
+                installed.TryGetValue(p.Id, out var have);
+                var newest = versions.FirstOrDefault();
+                global::System.Version.TryParse(newest?.Version, out var newestV);
+                var self = p.Id == Guid.Parse(Plugin.PluginGuid);
+                return new
+                {
+                    p.Name,
+                    Id = p.Id.ToString("D"),
+                    p.Category,
+                    Overview = _redact.Text(p.Overview, t),
+                    InstalledVersion = have?.ToString(),
+                    UpdateAvailable = have is not null && newestV is not null && newestV > have,
+                    Versions = versions.Take(3).Select(v => new
+                    {
+                        v.Version,
+                        v.TargetAbi,
+                        v.RepositoryName,
+                        Changelog = Clip(_redact.Text(v.Changelog, t), 400),
+                    }),
+                    Install = self || newest is null ? null
+                        : $"POST /Packages/Installed/{Uri.EscapeDataString(p.Name)}?assemblyGuid={p.Id:N}&version={newest.Version}",
+                    Note = self ? "Agent Access can't be installed or updated by a proposal; the administrator updates it from the Dashboard."
+                        : newest is null ? "No version for this server's Jellyfin version." : null,
+                };
+            })
+            .ToList();
+    }
+
+    private static string Clip(string s, int max) => s.Length <= max ? s : s[..max] + "…";
+
+    /// <summary>
+    /// True for calls that only install or update a catalog plugin, or change the plugin repository list. These can be
+    /// allowed on their own (AllowPluginInstalls) without allowing script/CSS changes.
+    /// </summary>
+    public static bool IsPluginInstall(string method, string path)
+    {
+        if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var p = ChangePolicy.Normalise(ChangePolicy.Split(path).Path);
+        return (p.StartsWith("/Packages/Installed/", StringComparison.OrdinalIgnoreCase) && p.IndexOf('/', "/Packages/Installed/".Length) < 0)
+            || p.Equals("/Repositories", StringComparison.OrdinalIgnoreCase)
+            || p.Equals("/System/Configuration", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Whether the settings let this code-running call be proposed and approved.</summary>
+    public static bool CodeChangeAllowed(Configuration.PluginConfiguration c, string method, string path) =>
+        c.AllowCodeChanges || (c.AllowPluginInstalls && IsPluginInstall(method, path));
 
     public object System(AgentToken t)
     {
@@ -132,6 +209,7 @@ public class ServerReader
                 w.ScheduledTask.Key,
                 w.Name,
                 w.Category,
+                w.Description,
                 State = w.State.ToString(),
                 w.CurrentProgress,
                 LastResult = w.LastExecutionResult is null ? null : new
@@ -142,8 +220,90 @@ public class ServerReader
                     ErrorMessage = _redact.Text(w.LastExecutionResult.ErrorMessage, t),
                     LongErrorMessage = Truncate(_redact.Text(w.LastExecutionResult.LongErrorMessage, t), 4000),
                 },
+                Caution = TaskCaution(w.ScheduledTask.Key),
+                Run = $"POST /ScheduledTasks/Running/{w.Id}  (as a proposal)",
+                Stop = $"DELETE /ScheduledTasks/Running/{w.Id}  (as a proposal, while it runs)",
             })
             .ToList();
+
+    /// <summary>For POST /Repositories: names the repositories a proposal adds and removes, or null when the path isn't that.</summary>
+    public string? RepositoryChanges(string method, string path, string body)
+    {
+        var p = ChangePolicy.Normalise(ChangePolicy.Split(path).Path);
+        if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase) || !p.Equals("/Repositories", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var now = _config.Configuration.PluginRepositories.ToList();
+        var sent = new List<(string Name, string Url)>();
+        try
+        {
+            if (JsonNode.Parse(body) is JsonArray arr)
+            {
+                foreach (var o in arr.OfType<JsonObject>())
+                {
+                    string Get(string k) => o.FirstOrDefault(kv => kv.Key.Equals(k, StringComparison.OrdinalIgnoreCase)).Value?.ToString() ?? string.Empty;
+                    sent.Add((Get("Name"), Get("Url")));
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            return "The body isn't a list of repositories.";
+        }
+
+        var added = sent.Where(x => !Redactor.IsMarker(x.Url) && !now.Any(r => string.Equals(r.Url, x.Url, StringComparison.OrdinalIgnoreCase))).ToList();
+        var kept = sent.Count - added.Count;
+        var removed = now.Count - kept;
+        var parts = new List<string>();
+        if (added.Count > 0)
+        {
+            parts.Add("Adds plugin source " + string.Join(", ", added.Select(a => $"\"{a.Name}\" ({a.Url})")) + ". Plugins installed from it run with full control of the server; only approve sources you trust.");
+        }
+
+        if (removed > 0)
+        {
+            parts.Add($"Removes {removed} of the {now.Count} current repositories (the body must list every repository to keep).");
+        }
+
+        return parts.Count == 0 ? "Keeps the same repositories." : string.Join(" ", parts);
+    }
+
+    /// <summary>Why running a task deserves a second look, or null for routine ones.</summary>
+    public static string? TaskCaution(string? key) => key switch
+    {
+        "RefreshLibrary" => "Scans every library. It can take a long time and load the server and disks.",
+        "PluginUpdates" => "Installs updates for every plugin that has one. Plugins run with full control of the server; Jellyfin needs a restart afterwards.",
+        "DeleteCacheFiles" or "CleanCollectionsAndPlaylists" or "CleanActivityLogTask" or "CleanupUserDataTask" or "DeleteTranscodeFiles" or "CleanDatabase" or "MediaSegmentExtractionTask" =>
+            "Deletes files or records that Jellyfin considers no longer needed. This can't be undone.",
+        "CleanLogFiles" => "Deletes old log files. This can't be undone.",
+        "RefreshPeople" or "RefreshChapterImages" or "KeyframeExtraction" or "TrickplayImageGeneration" or "AudioNormalization" =>
+            "Heavy: works through the whole library and can load the server for a long time.",
+        _ => null,
+    };
+
+    /// <summary>Describes a run/stop call on a scheduled task for the approval card, or null when the path isn't one.</summary>
+    public string? TaskCall(string method, string path)
+    {
+        var p = ChangePolicy.Normalise(ChangePolicy.Split(path).Path);
+        var m = global::System.Text.RegularExpressions.Regex.Match(p, @"(?i)^/ScheduledTasks/Running/([0-9a-f\-]{32,36})$");
+        if (!m.Success)
+        {
+            return null;
+        }
+
+        var w = _tasks.ScheduledTasks.FirstOrDefault(x => string.Equals(x.Id, m.Groups[1].Value.Replace("-", string.Empty, StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase));
+        if (w is null)
+        {
+            return "Scheduled task " + m.Groups[1].Value + " isn't on this server.";
+        }
+
+        var last = w.LastExecutionResult is { } r ? $" Last run {r.EndTimeUtc:u}: {r.Status}." : " It hasn't run yet.";
+        var verb = string.Equals(method, "DELETE", StringComparison.OrdinalIgnoreCase) ? "Stops the running scheduled task" : "Runs the scheduled task";
+        var caution = TaskCaution(w.ScheduledTask.Key);
+        return $"{verb} \"{w.Name}\" ({w.Category}): {w.Description}{last}" + (caution is null ? string.Empty : " Caution: " + caution);
+    }
 
     public object Libraries(AgentToken t)
     {

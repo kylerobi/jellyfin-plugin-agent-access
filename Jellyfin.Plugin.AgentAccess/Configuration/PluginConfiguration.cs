@@ -48,6 +48,12 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public bool AllowCodeChanges { get; set; }
 
+    /// <summary>
+    /// Allow proposals that only install or update catalog plugins or change the plugin repository list, without
+    /// allowing the other code-running changes. Off by default; they always carry a warning.
+    /// </summary>
+    public bool AllowPluginInstalls { get; set; }
+
     /// <summary>Allow proposals that delete things, shut the server down or disable a user (ChangePolicy.Destructive). Off by default.</summary>
     public bool AllowDestructiveChanges { get; set; }
 

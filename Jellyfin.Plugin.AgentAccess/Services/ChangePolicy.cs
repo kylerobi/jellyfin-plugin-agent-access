@@ -55,9 +55,18 @@ public static partial class ChangePolicy
         }
 
         var (bare, _) = Split(path);
-        if (!SafePath().IsMatch(bare) || bare.Contains("..", StringComparison.Ordinal) || bare.Contains("/./", StringComparison.Ordinal) || bare.EndsWith("/.", StringComparison.Ordinal))
+        if (!SafePath().IsMatch(bare))
         {
-            return "Path contains characters that aren't allowed.";
+            return "Path contains characters that aren't allowed. Use letters, digits, / _ - . ~ and percent-encoding (%20 for a space), as in /Packages/Installed/Custom%20Tabs.";
+        }
+
+        // Percent-encoding may only spell out ordinary characters (letters, digits, spaces and - _ . ~), never a slash,
+        // a dot-segment or anything else that could change which endpoint is reached.
+        var decoded = Uri.UnescapeDataString(bare);
+        if (!SafeDecoded().IsMatch(decoded) || decoded.Count(c => c == '/') != bare.Count(c => c == '/')
+            || decoded.Contains("..", StringComparison.Ordinal) || decoded.Contains("/./", StringComparison.Ordinal) || decoded.EndsWith("/.", StringComparison.Ordinal))
+        {
+            return "Path contains characters that aren't allowed. Percent-encoding may only stand for letters, digits, spaces and - _ . ~.";
         }
 
         if (path.Contains('#') || path.Contains('\\') || path.Any(char.IsControl))
@@ -87,6 +96,11 @@ public static partial class ChangePolicy
             return "Changes to Agent Access itself can never be proposed.";
         }
 
+        if (normal.StartsWith("/Packages/Installed/Agent Access", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Changes to Agent Access itself can never be proposed. Update it from the Dashboard yourself.";
+        }
+
         if (System.Text.Encoding.UTF8.GetByteCount(body) > MaxBodyBytes)
         {
             return "Body is too large (512 KB at most).";
@@ -114,6 +128,12 @@ public static partial class ChangePolicy
     public static string? Destructive(string method, string path, string body)
     {
         var p = Normalise(Split(path).Path);
+        if (method == "DELETE" && StopTask().IsMatch(p))
+        {
+            // Stopping a running scheduled task deletes nothing.
+            return null;
+        }
+
         if (method == "DELETE")
         {
             return "Deletes something (media, a library, a user, a device, a plugin or similar). This may not be undoable.";
@@ -137,6 +157,9 @@ public static partial class ChangePolicy
         return null;
     }
 
+    [GeneratedRegex(@"(?i)^/ScheduledTasks/Running/[0-9a-f\-]{32,36}$")]
+    private static partial Regex StopTask();
+
     [GeneratedRegex(@"(?i)""IsDisabled""\s*:\s*true")]
     private static partial Regex DisablesUser();
 
@@ -157,6 +180,11 @@ public static partial class ChangePolicy
         if (normal.StartsWith("/system/restart", StringComparison.OrdinalIgnoreCase))
         {
             return "Restarts the server. Anyone watching will be interrupted.";
+        }
+
+        if (method == "DELETE" && StopTask().IsMatch(normal))
+        {
+            return null;
         }
 
         if (method == "DELETE")
@@ -213,8 +241,11 @@ public static partial class ChangePolicy
     private static IEnumerable<string> Lines(string s) =>
         (s ?? string.Empty).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(l => l.StartsWith('/'));
 
-    [GeneratedRegex(@"^[A-Za-z0-9/_\-.~]+$")]
+    [GeneratedRegex(@"^(?:[A-Za-z0-9/_\-.~]|%[0-9A-Fa-f]{2})+$")]
     private static partial Regex SafePath();
+
+    [GeneratedRegex(@"^[A-Za-z0-9/_\-.~ ]+$")]
+    private static partial Regex SafeDecoded();
 
     [GeneratedRegex(@"(?i)/password\b|/easypassword\b")]
     private static partial Regex PasswordPath();
