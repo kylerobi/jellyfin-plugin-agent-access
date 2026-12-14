@@ -943,6 +943,11 @@ You can reach the Jellyfin server only through the `agent-access` command (Agent
 | Code and destructive guards | Off by default; when on, these proposals carry a red warning and show the full body. |
 | Clean text | Control, zero-width and text-direction characters are stripped from agent text. In paths and bodies they're shown as `\u` escapes, and the card says so. |
 | Secrets kept, address changed | A card warns when a settings change keeps a hidden password or key but points the setting at a different host, URL or port. |
+| Reset links and passwords | One-time links (`#token` or `%23token`), long random tokens on their own, and passwords or codes written out in a sentence ("temporary password for X is ...") are hidden in logs, activity, task results and proposal results. |
+| Hosts and addresses | In logs and activity, addresses and host names of people and services are hidden. Standard private ranges (`192.168.0.0/16`, `10.0.0.0/8` and so on) and plugin version numbers stay readable. In server settings the `hosts` scope shows them. |
+| Audit log size | The log keeps about 20,000 entries. When it is full, routine allowed reads are dropped first so denied, admin and info entries last longer. |
+| Very short names | User names of one or two letters are replaced only where they are clearly a name (quoted, or after "user", "for", "by", "logged in as"). |
+| Behind a reverse proxy | The allowed-networks list and rate limit see the address Jellyfin reports. Behind a proxy, set Jellyfin's "Known proxies" so that is the agent's real address, not the proxy's. |
 | Checked twice | The rules are checked when a proposal arrives and again when it is approved. |
 | One approval | A proposal runs once. Undecided proposals expire. |
 | Audit log | Every request, refusal, proposal and decision, with time, token and address. |
