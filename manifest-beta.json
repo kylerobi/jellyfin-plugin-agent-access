@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.1.0.103",
+        "changelog": "Beta. See https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/tag/beta-0.1.0.103",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-0.1.0.103/agent-access_0.1.0.103.zip",
+        "checksum": "76fafb71f12e1520d131f1922d3bb5be",
+        "timestamp": "2026-12-14T04:13:08Z"
+      },
+      {
         "version": "0.1.0.102",
         "changelog": "Beta. See https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/tag/beta-0.1.0.102",
         "targetAbi": "12.0.0.0",
