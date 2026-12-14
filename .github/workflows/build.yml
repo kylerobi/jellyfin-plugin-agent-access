@@ -14,6 +14,10 @@ on:
         description: "Release version X.Y.Z (blank = test build only)"
         required: false
         default: ""
+      changelog:
+        description: "What changed, shown in Jellyfin's plugin catalog (blank = list the plugin's commits since the last release)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -24,6 +28,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
+      changelog: ${{ steps.changelog.outputs.changelog }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -80,6 +85,29 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Building version $v"
+
+      # What changed, shown for this version in Jellyfin's plugin catalog and in the GitHub release notes.
+      # The button's changelog wins. Otherwise scripts/changelog.py lists the commits that changed the plugin itself:
+      # for a release, since the previous release; for a beta, the commits that aren't on main yet.
+      # A commit can give users its own text with a "Changelog: ..." line in its message (see CLAUDE.md).
+      - name: Work out changelog
+        id: changelog
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+          TAG: ${{ steps.version.outputs.tag }}
+          CHANGELOG: ${{ inputs.changelog }}
+        run: |
+          prev="$(git describe --tags --abbrev=0 --match 'v[0-9]*' ${TAG:+--exclude "$TAG"} HEAD 2>/dev/null || true)"
+          text="$CHANGELOG"
+          if [[ -z "$text" && "$REF" == refs/heads/beta ]]; then
+            text="$(python3 -I scripts/changelog.py --since origin/main --path Jellyfin.Plugin.AgentAccess --fallback "" || true)"
+          fi
+          if [[ -z "$text" ]]; then
+            text="$(python3 -I scripts/changelog.py --since "$prev" --path Jellyfin.Plugin.AgentAccess || echo "Maintenance release.")"
+          fi
+          { echo "changelog<<CHANGELOG_EOF"; echo "$text"; echo "CHANGELOG_EOF"; } >> "$GITHUB_OUTPUT"
+          echo "$text"
 
       - name: Build
         env:
@@ -148,6 +176,7 @@ jobs:
           tag_name: ${{ needs.build.outputs.tag }}
           target_commitish: ${{ github.sha }}
           files: agent-access_${{ needs.build.outputs.version }}.zip
+          body: ${{ needs.build.outputs.changelog }}
           generate_release_notes: true
 
       # Adds this release to the plugin repository manifest that Jellyfin reads
@@ -158,6 +187,7 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
           TAG: ${{ needs.build.outputs.tag }}
           REPO: ${{ github.repository }}
+          CHANGELOG: ${{ needs.build.outputs.changelog }}
         run: |
           zip="agent-access_${VERSION}.zip"
           url="https://github.com/${REPO}/releases/download/${TAG}/${zip}"
@@ -173,7 +203,7 @@ jobs:
             --zip "$zip" \
             --url "$url" \
             --target-abi "$TARGET_ABI" \
-            --changelog "See https://github.com/${REPO}/releases/tag/${TAG}"
+            --changelog "$CHANGELOG"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add manifest.json
@@ -212,6 +242,8 @@ jobs:
           make_latest: false
           files: agent-access_${{ needs.build.outputs.version }}.zip
           body: |
+            ${{ needs.build.outputs.changelog }}
+
             Beta build from the `beta` branch (${{ github.sha }}).
             Offered only by the KyleRobi Beta plugin repository. Production installs stay on the latest release.
 
@@ -220,6 +252,7 @@ jobs:
         env:
           VERSION: ${{ needs.build.outputs.version }}
           REPO: ${{ github.repository }}
+          CHANGELOG: ${{ needs.build.outputs.changelog }}
         run: |
           tag="beta-${VERSION}"
           zip="agent-access_${VERSION}.zip"
@@ -242,7 +275,7 @@ jobs:
             --zip "$zip" \
             --url "$url" \
             --target-abi "$TARGET_ABI" \
-            --changelog "Beta. See https://github.com/${REPO}/releases/tag/${tag}"
+            --changelog "$CHANGELOG"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add manifest-beta.json

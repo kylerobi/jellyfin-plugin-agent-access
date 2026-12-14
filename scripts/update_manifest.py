@@ -4,7 +4,7 @@
 Used by the release workflow:
   update_manifest.py manifest.json --version 1.0.1.0 --zip agent-access_1.0.1.0.zip \
       --url https://github.com/OWNER/REPO/releases/download/v1.0.1/agent-access_1.0.1.0.zip \
-      --target-abi 12.0.0.0 --changelog "See https://github.com/OWNER/REPO/releases/tag/v1.0.1"
+      --target-abi 12.0.0.0 --changelog "- Fixes ..."
 """
 import argparse
 import datetime
