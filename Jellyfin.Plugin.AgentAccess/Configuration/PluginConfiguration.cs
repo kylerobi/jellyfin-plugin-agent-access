@@ -54,6 +54,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public bool AllowPluginInstalls { get; set; }
 
+    /// <summary>Seconds of on-screen warning everyone signed in gets before an approved restart runs (0 = none).</summary>
+    public int RestartWarningSeconds { get; set; } = 30;
+
     /// <summary>Allow proposals that delete things, shut the server down or disable a user (ChangePolicy.Destructive). Off by default.</summary>
     public bool AllowDestructiveChanges { get; set; }
 

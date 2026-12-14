@@ -163,6 +163,16 @@ Running a scheduled task. The card says what the task does, when it last ran, an
 
 ![Card for running a scheduled task](docs/screenshots/card-run-task.png)
 
+Restarting Jellyfin. The card says so in red, shows how many people are watching right now, and the button reads
+**Approve and restart Jellyfin**:
+
+![Card for restarting Jellyfin](docs/screenshots/card-restart.png)
+
+When you approve it, everyone signed in sees a warning first (30 seconds by default), then a reminder 10 seconds
+before, and then Jellyfin restarts. The result is recorded once the server is back.
+
+![The warning people see before a restart](docs/screenshots/restart-warning-viewer.png)
+
 A code-running change. These appear only if you allow them in **Settings**, and they always show the whole body:
 
 ![Card for a CSS change with a red warning](docs/screenshots/card-code-change.png)
@@ -234,6 +244,7 @@ The **Audit log** records every request, refusal, proposal and decision, with th
 | Proposals expire after | 72 hours | Undecided proposals and requests expire after this. |
 | Most waiting proposals per token | 20 | Above this, new proposals are refused. |
 | Keep the audit log for | 30 days | |
+| Warn people before a restart | 30 seconds | On-screen warning to everyone signed in before an approved restart. 0 restarts at once. |
 | Wrong tokens before an address is locked out | 10 | Counted over 10 minutes; the lockout lasts 15 minutes. |
 | Allow plugin installs and repositories | off | Installing or updating catalog plugins and changing the plugin repository list, without allowing the other code-running changes. |
 | Allow code-running proposals | off | Plugin installs, plugin repositories, Branding CSS and login text, script/CSS/HTML plugins (JavaScript Injector, Custom Tabs and similar), making a user an administrator. |
@@ -375,7 +386,7 @@ All of these are checked when the proposal arrives and again when you approve it
 characters are removed from everything an agent writes, so a card can't be made to read differently from what it does.
 The card says when this happened.
 
-## Plugins, repositories and scheduled tasks
+## Plugins, repositories, scheduled tasks and restarts
 
 These are ordinary proposals with extra help on both sides.
 
@@ -391,6 +402,10 @@ new entry and sends the whole list back. The card names each added source, and s
 **Running or stopping a scheduled task.** `GET /Tasks` gives each task's description, last result, a caution for
 heavy or deleting tasks, and the calls to propose: `POST /ScheduledTasks/Running/{id}` to run it,
 `DELETE /ScheduledTasks/Running/{id}` to stop it while it runs (stopping isn't treated as destructive).
+
+**Restarting Jellyfin.** Propose `POST /System/Restart` on its own, or as the last step of a multi-step proposal (for
+example, after a plugin install). A restart anywhere but last is refused, because later steps would run while the
+server is down. After approval, read `GET /Proposals/{id}` once the server is back.
 
 ## Threads
 

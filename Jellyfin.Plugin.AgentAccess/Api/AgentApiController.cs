@@ -108,6 +108,7 @@ public class AgentApiController : ControllerBase
         },
         Rules = new[]
         {
+            "To restart Jellyfin (for example after a plugin install), propose POST /System/Restart, or add it as the last step of a multi-step proposal. When approved, everyone signed in is warned on screen first (30 seconds by default), then Jellyfin restarts; read the result with GET /Proposals/{id} once the server is back.",
             "Paths may use percent-encoding for spaces and other ordinary characters, e.g. POST /Packages/Installed/Custom%20Tabs?assemblyGuid=<guid>&version=<version> installs or updates a catalog plugin; GET /Packages gives the exact call. To add a repository, POST /Repositories with the whole list from GET /Repositories plus the new entry (sending only the new one removes the others). Both need the administrator to allow plugin installs in Settings, and a plugin install needs a Jellyfin restart afterwards.",
             "A proposal is a Jellyfin API call (POST, PUT, DELETE or PATCH, path relative to the server root). It runs only after the administrator approves it, with their sign-in, and you can read its result afterwards.",
             "To change settings, send the whole settings object you read from Config, with your edits. Hidden values read as __REDACTED:kind, notes__ (for example __REDACTED:email, valid__ or __REDACTED:secret, set, 35 chars, SPACES at start or end__): they describe the value without showing it, and are not the real value. Sending any __REDACTED...__ value back keeps the value on the server as it is.",
@@ -320,6 +321,12 @@ public class AgentApiController : ControllerBase
         if (asked.Count > 10)
         {
             return BadRequest(AgentError.Make("invalid_request", "At most 10 steps in one proposal."));
+        }
+
+        var restartAt = asked.FindIndex(x => ChangePolicy.IsRestart((x.Method ?? string.Empty).Trim().ToUpperInvariant(), (x.Path ?? string.Empty).Trim()));
+        if (restartAt >= 0 && restartAt != asked.Count - 1)
+        {
+            return BadRequest(AgentError.Make("invalid_request", "Put the restart (POST /System/Restart) as the last step: steps after it would run while Jellyfin is down.", received: new { restartStep = restartAt + 1, steps = asked.Count }));
         }
 
         var steps = new List<ProposalStep>();

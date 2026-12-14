@@ -157,6 +157,10 @@ public static partial class ChangePolicy
         return null;
     }
 
+    /// <summary>True for POST /System/Restart.</summary>
+    public static bool IsRestart(string method, string path) =>
+        string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase) && Normalise(Split(path).Path).Equals("/System/Restart", StringComparison.OrdinalIgnoreCase);
+
     [GeneratedRegex(@"(?i)^/ScheduledTasks/Running/[0-9a-f\-]{32,36}$")]
     private static partial Regex StopTask();
 
@@ -179,7 +183,7 @@ public static partial class ChangePolicy
 
         if (normal.StartsWith("/system/restart", StringComparison.OrdinalIgnoreCase))
         {
-            return "Restarts the server. Anyone watching will be interrupted.";
+            return "Restarts Jellyfin. Playback stops for everyone and the server is unavailable for about a minute. People signed in get an on-screen warning first.";
         }
 
         if (method == "DELETE" && StopTask().IsMatch(normal))
