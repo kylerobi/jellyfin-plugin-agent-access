@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.1.0.107",
+        "changelog": "- Add Agent Access plugin: scoped agent tokens, redacted reads, approval queue, audit log\n- Dashboard: keep audit log times, results and addresses on one line\n- Show waiting proposals on the admin's avatar and in the profile menu\n- Plugins that keep email addresses (Account Requests, Password Reset) can never be read, changed or called by a token.\n- Plugin settings can be read only for plugins ticked in Settings.\n- Email addresses are also blanked out when written as %40, &#64; or \\u0040.\n- Hidden settings now say what kind of value they hide and whether it looks right (for example \"email, INVALID\" or \"secret, 35 chars, spaces at start or end\"), without showing the value\n- Account Requests and Password Reset settings can be read when ticked in Settings, with every address, user name, password and key hidden; changes to them stay blocked",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-0.1.0.107/agent-access_0.1.0.107.zip",
+        "checksum": "659ecaa0bae1127b78b8c99cf91b5e60",
+        "timestamp": "2026-12-14T05:36:03Z"
+      },
+      {
         "version": "0.1.0.106",
         "changelog": "- Add Agent Access plugin: scoped agent tokens, redacted reads, approval queue, audit log\n- Dashboard: keep audit log times, results and addresses on one line\n- Show waiting proposals on the admin's avatar and in the profile menu\n- Plugins that keep email addresses (Account Requests, Password Reset) can never be read, changed or called by a token.\n- Plugin settings can be read only for plugins ticked in Settings.\n- Email addresses are also blanked out when written as %40, &#64; or \\u0040.",
         "targetAbi": "12.0.0.0",
