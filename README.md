@@ -288,7 +288,7 @@ changes. No scope turns this off.
 | --- | --- |
 | Passwords, PINs, API keys, tokens, client secrets, private and license keys, JWTs, cookies, `Authorization` headers, `user:pass@` and `token@` in URLs, one-time link secrets (after `#`, or `token=`/`code=` in a query) | `__REDACTED:secret, set, 35 chars__` in settings, `[redacted]` in text |
 | Email addresses (also written as `%40`, `%2540`, `&#64;`, `&#x40;` or `\u0040`) | `__REDACTED:email, valid__` in settings, `[redacted-email]` in text |
-| IP addresses (except loopback) | `__REDACTED:ip, valid__` in settings, `[redacted-ip]` in text |
+| IP addresses (except loopback and the standard private ranges such as `192.168.0.0/16`) | `__REDACTED:ip, valid__` in settings, `[redacted-ip]` in text |
 
 And unless the token has the matching scope:
 
