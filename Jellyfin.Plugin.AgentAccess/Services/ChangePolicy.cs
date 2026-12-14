@@ -89,7 +89,8 @@ public static partial class ChangePolicy
             }
         }
 
-        if (PasswordPath().IsMatch(normal))
+        // A plugin whose name contains "Password" (Password Reset) is installed by name, so the package path is exempt.
+        if (!normal.StartsWith("/Packages/Installed/", StringComparison.OrdinalIgnoreCase) && PasswordPath().IsMatch(normal))
         {
             return "Password changes can never be proposed.";
         }
