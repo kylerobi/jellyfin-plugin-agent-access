@@ -151,6 +151,28 @@ A multi-step proposal. The steps run in order and stop at the first failure:
 
 ![Card for a two-step proposal](docs/screenshots/card-multi-step.png)
 
+Installing or updating a plugin. The card names the plugin, the version and where it comes from, and reminds you that Jellyfin needs a restart:
+
+![Card for installing a plugin](docs/screenshots/card-install-plugin.png)
+
+Adding a plugin repository. The card names the new source; the body keeps every existing repository:
+
+![Card for adding a plugin repository](docs/screenshots/card-add-repository.png)
+
+Running a scheduled task. The card says what the task does, when it last ran, and adds a caution for heavy or deleting tasks:
+
+![Card for running a scheduled task](docs/screenshots/card-run-task.png)
+
+Restarting Jellyfin. The card says so in red, shows how many people are watching right now, and the button reads
+**Approve and restart Jellyfin**:
+
+![Card for restarting Jellyfin](docs/screenshots/card-restart.png)
+
+When you approve it, everyone signed in sees a warning first (30 seconds by default), then a reminder 10 seconds
+before, and then Jellyfin restarts. The result is recorded once the server is back.
+
+![The warning people see before a restart](docs/screenshots/restart-warning-viewer.png)
+
 A code-running change. These appear only if you allow them in **Settings**, and they always show the whole body:
 
 ![Card for a CSS change with a red warning](docs/screenshots/card-code-change.png)
@@ -222,7 +244,9 @@ The **Audit log** records every request, refusal, proposal and decision, with th
 | Proposals expire after | 72 hours | Undecided proposals and requests expire after this. |
 | Most waiting proposals per token | 20 | Above this, new proposals are refused. |
 | Keep the audit log for | 30 days | |
+| Warn people before a restart | 30 seconds | On-screen warning to everyone signed in before an approved restart. 0 restarts at once. |
 | Wrong tokens before an address is locked out | 10 | Counted over 10 minutes; the lockout lasts 15 minutes. |
+| Allow plugin installs and repositories | off | Installing or updating catalog plugins and changing the plugin repository list, without allowing the other code-running changes. |
 | Allow code-running proposals | off | Plugin installs, plugin repositories, Branding CSS and login text, script/CSS/HTML plugins (JavaScript Injector, Custom Tabs and similar), making a user an administrator. |
 | Allow destructive proposals | off | Any DELETE, shutdown, `/delete`, `/remove`, `/uninstall`, disabling a user. |
 | Also never allow proposals to these API paths | empty | Extra blocked path prefixes, one per line. |
@@ -262,8 +286,8 @@ changes. No scope turns this off.
 
 | What | Shown as |
 | --- | --- |
-| Passwords, API keys, tokens, client secrets, private keys, `Authorization` headers, `user:pass@` in URLs | `__REDACTED:secret, set, 35 chars__` in settings, `[redacted]` in text |
-| Email addresses (also written as `%40`, `&#64;` or `@`) | `__REDACTED:email, valid__` in settings, `[redacted-email]` in text |
+| Passwords, PINs, API keys, tokens, client secrets, private and license keys, JWTs, cookies, `Authorization` headers, `user:pass@` and `token@` in URLs, one-time link secrets (after `#`, or `token=`/`code=` in a query) | `__REDACTED:secret, set, 35 chars__` in settings, `[redacted]` in text |
+| Email addresses (also written as `%40`, `%2540`, `&#64;`, `&#x40;` or `\u0040`) | `__REDACTED:email, valid__` in settings, `[redacted-email]` in text |
 | IP addresses (except loopback) | `__REDACTED:ip, valid__` in settings, `[redacted-ip]` in text |
 
 And unless the token has the matching scope:
@@ -271,7 +295,7 @@ And unless the token has the matching scope:
 | What | Without the scope | Scope |
 | --- | --- | --- |
 | User names, user ids, device names | `user-3f9a`, `__REDACTED:user id, user-3f9a__`, `device-0b12` | `usernames` / `users` |
-| Service URLs on private hosts | `__REDACTED:url, http, port 5055, path /seerr, host is an IP__` | `hosts` |
+| Service URLs on private hosts | `__REDACTED:url, http, port 5055, path /seerr, host is an IP__` (long path parts, which are often keys, show as `…`) | `hosts` |
 | Mail, directory and other server host names | `__REDACTED:host, set__` | `hosts` |
 | File and folder paths | `[data-folder]`, `[log-folder]`, `[library:Movies]/…` in text; `__REDACTED:path, set__` in settings | `paths` |
 
@@ -353,12 +377,35 @@ markers included.
 | --- | --- | --- |
 | Sign-in, passwords, API keys (`/Auth`), first-run setup, backups, Agent Access itself | `proposal_blocked` | No |
 | Paths you list under **Also never allow proposals to these API paths** | `proposal_blocked` | Yes |
-| Code-running changes (plugins, repositories, Branding CSS, script/CSS plugins, making administrators) | `code_changes_disabled` | Settings → allow code-running proposals |
+| Plugin installs and updates, plugin repository changes | `plugin_installs_disabled` | Settings → allow plugin installs and repositories (or allow code-running proposals) |
+| Other code-running changes (Branding CSS, script/CSS plugins, making administrators) | `code_changes_disabled` | Settings → allow code-running proposals |
+| Installing or updating Agent Access itself | `proposal_blocked` | No; update it from the Dashboard |
 | Destructive changes (DELETE, shutdown, `/delete`, `/remove`, `/uninstall`, disabling a user) | `destructive_changes_disabled` | Settings → allow destructive proposals |
 
 All of these are checked when the proposal arrives and again when you approve it. Invisible and text-direction
 characters are removed from everything an agent writes, so a card can't be made to read differently from what it does.
 The card says when this happened.
+
+## Plugins, repositories, scheduled tasks and restarts
+
+These are ordinary proposals with extra help on both sides.
+
+**Installing or updating a plugin.** `GET /Packages` lists what the server's repositories offer, with the installed
+version, whether an update is available, and the exact call to propose. Plugin names with spaces are sent
+percent-encoded (`Custom%20Tabs`). Turn on **Allow plugin installs and repositories** in Settings first. Each install
+still needs your approval and a Jellyfin restart. Agent Access can't install or update itself; update it from the
+Dashboard.
+
+**Adding a repository.** `POST /Repositories` replaces the whole list, so the agent reads `GET /Repositories`, adds the
+new entry and sends the whole list back. The card names each added source, and says how many would be removed if any are missing.
+
+**Running or stopping a scheduled task.** `GET /Tasks` gives each task's description, last result, a caution for
+heavy or deleting tasks, and the calls to propose: `POST /ScheduledTasks/Running/{id}` to run it,
+`DELETE /ScheduledTasks/Running/{id}` to stop it while it runs (stopping isn't treated as destructive).
+
+**Restarting Jellyfin.** Propose `POST /System/Restart` on its own, or as the last step of a multi-step proposal (for
+example, after a plugin install). A restart anywhere but last is refused, because later steps would run while the
+server is down. After approval, read `GET /Proposals/{id}` once the server is back.
 
 ## Threads
 
@@ -380,6 +427,8 @@ All paths are under `/AgentAccess/Api`. Every request needs the `X-Agent-Token` 
 | `GET /System` | `system` |
 | `GET /Plugins` | `plugins` |
 | `GET /Tasks` | `tasks` |
+| `GET /Packages?search=` | `plugins` |
+| `GET /Repositories` | `plugins` |
 | `GET /Libraries` | `libraries` |
 | `GET /Items?search=&type=&libraryId=&missingPrimary=true&start=0&limit=50` | `items` |
 | `GET /Logs`, `GET /Logs/{file}?tail=500&contains=error` | `logs` |
@@ -392,7 +441,8 @@ All paths are under `/AgentAccess/Api`. Every request needs the `X-Agent-Token` 
 | `POST /ScopeRequests` | any token |
 | `GET /Threads`, `GET /Threads/{id}`, `POST /Threads`, `POST /Threads/{id}/Updates`, `POST /Threads/{id}/Close` | any token |
 
-Plugin ids are accepted with or without dashes or braces, in any case, or as the exact plugin name.
+Proposal paths may use percent-encoding for spaces and other ordinary characters (`%20`); encoded slashes, dot-segments
+and control characters are refused. Plugin ids are accepted with or without dashes or braces, in any case, or as the exact plugin name.
 
 The responses below come from a test server. Long ones are shortened with `…`.
 
@@ -486,17 +536,53 @@ The responses below come from a test server. Long ones are shortened with `…`.
 ```json
 [
   {
-    "Id": "f9b057c054e9e6daee4a88ffd146a403",
-    "Key": "PluginUpdates",
-    "Name": "Update Plugins",
-    "Category": "Application",
+    "Id": "7738148ffcd07979c7ceb148e06b3aed",
+    "Key": "RefreshLibrary",
+    "Name": "Scan Media Library",
+    "Category": "Library",
+    "Description": "Scans your media library for new files and refreshes metadata.",
     "State": "Idle",
-    "LastResult": { "Status": "Completed", "StartTimeUtc": "2026-12-14T16:30:31Z", "EndTimeUtc": "2026-12-14T16:30:31Z", "ErrorMessage": "", "LongErrorMessage": "" }
+    "LastResult": { "Status": "Completed", "StartTimeUtc": "2026-12-14T16:29:30Z", "EndTimeUtc": "2026-12-14T16:29:33Z", "ErrorMessage": "", "LongErrorMessage": "" },
+    "Caution": "Scans every library. It can take a long time and load the server and disks.",
+    "Run": "POST /ScheduledTasks/Running/7738148ffcd07979c7ceb148e06b3aed  (as a proposal)",
+    "Stop": "DELETE /ScheduledTasks/Running/7738148ffcd07979c7ceb148e06b3aed  (as a proposal, while it runs)"
   },
-  { "Id": "241d4fcb19a1d557ee62428e411da609", "Key": "DeleteCacheFiles", "Name": "Clean Cache Directory", "Category": "Maintenance", "State": "Idle" },
   …
 ]
 ```
+
+### `GET /Packages?search=Custom`
+
+```json
+[
+  {
+    "Name": "Custom Tabs",
+    "Id": "fbacd0b6-fd46-4a05-b0a4-2045d6a135b0",
+    "Category": "General",
+    "Overview": "Add, reorder and restyle tabs in the Jellyfin web client.",
+    "UpdateAvailable": false,
+    "Versions": [
+      { "Version": "1.0.2.0", "TargetAbi": "12.0.0.0", "RepositoryName": "KyleRobi", "Changelog": "- Fixes tabs being saved twice (and shown twice in the header) after the settings page was opened again. …" },
+      …
+    ],
+    "Install": "POST /Packages/Installed/Custom%20Tabs?assemblyGuid=fbacd0b6fd464a05b0a42045d6a135b0&version=1.0.2.0"
+  }
+]
+```
+
+`InstalledVersion` appears when the plugin is installed, and `UpdateAvailable` is true when a newer compatible version exists. Only versions that fit the server's Jellyfin version are listed. `Install` is empty (with a `Note`) for Agent Access
+itself and for plugins with no compatible version.
+
+### `GET /Repositories`
+
+```json
+[
+  { "Name": "Jellyfin Stable", "Url": "https://repo.jellyfin.org/files/plugin/manifest.json", "Enabled": true },
+  { "Name": "KyleRobi", "Url": "https://raw.githubusercontent.com/kylerobi/jellyfin-plugin-repo/main/manifest.json", "Enabled": true }
+]
+```
+
+Repositories on private hosts read as `__REDACTED:url, …__` without the `hosts` scope; send them back as they are.
 
 ### `GET /Logs` and `GET /Logs/{file}`
 
@@ -715,6 +801,7 @@ Every refusal is JSON with the same shape:
 | `invalid_request` | 400 | A required field is missing or too short. |
 | `proposal_blocked` | 400 | The call is never allowed (see [What is refused](#what-is-refused)). |
 | `code_changes_disabled` | 400 | Code-running proposals are turned off. |
+| `plugin_installs_disabled` | 400 | Plugin install and repository proposals are turned off. |
 | `destructive_changes_disabled` | 400 | Destructive proposals are turned off. |
 | `not_found` | 404 | No such proposal, thread, log file or settings section. |
 | `conflict` | 409 | The thread is closed, the proposal isn't pending, or the request is already waiting. |
@@ -850,9 +937,12 @@ You can reach the Jellyfin server only through the `agent-access` command (Agent
 | Scopes | Sensitive reads are off by default and can be granted for a limited time or for one thread. |
 | Redaction | Secrets, emails and private addresses are hidden everywhere. Names and paths are hidden unless allowed. |
 | No admin key | Approved changes run from the administrator's browser with their own sign-in. |
-| Fixed blocks | Sign-in, passwords, API keys, setup, backups and Agent Access itself can never be proposed. |
+| Fixed blocks | Sign-in, passwords, API keys, setup (including switching first-run setup back on), new accounts, password reset addresses, backups and Agent Access itself can never be proposed. |
+| Code guard | Plugin installs, repositories, CSS/HTML/scripts (in branding or any plugin's settings), the ffmpeg path, recording post-processors and making administrators count as code changes. Flags such as `IsAdministrator` and `IsDisabled` are read from the parsed JSON, in any letter case or escape. |
+| Log search | `contains=` matches the redacted text, so it can't be used to guess hidden values. |
 | Code and destructive guards | Off by default; when on, these proposals carry a red warning and show the full body. |
-| Clean text | Control, zero-width and text-direction characters are stripped from agent text. The card says so. |
+| Clean text | Control, zero-width and text-direction characters are stripped from agent text. In paths and bodies they're shown as `\u` escapes, and the card says so. |
+| Secrets kept, address changed | A card warns when a settings change keeps a hidden password or key but points the setting at a different host, URL or port. |
 | Checked twice | The rules are checked when a proposal arrives and again when it is approved. |
 | One approval | A proposal runs once. Undecided proposals expire. |
 | Audit log | Every request, refusal, proposal and decision, with time, token and address. |

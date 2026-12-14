@@ -185,10 +185,13 @@
                         <div class="aa-field"><label for="SetExpiry">Proposals expire after (hours)</label><input type="number" id="SetExpiry" min="1" data-key="ProposalExpiryHours" /></div>
                         <div class="aa-field"><label for="SetMaxPending">Most waiting proposals per token</label><input type="number" id="SetMaxPending" min="1" data-key="MaxPendingPerToken" /></div>
                         <div class="aa-field"><label for="SetAudit">Keep the audit log for (days)</label><input type="number" id="SetAudit" min="1" data-key="AuditRetentionDays" /></div>
+                        <div class="aa-field"><label for="SetRestartWarn">Warn people before a restart (seconds)</label><input type="number" id="SetRestartWarn" min="0" max="300" data-key="RestartWarningSeconds" /><div class="fieldDescription">When you approve a restart, everyone signed in gets an on-screen message this long before it happens. 0 restarts at once.</div></div>
                         <div class="aa-field"><label for="SetLockout">Wrong tokens before an address is locked out</label><input type="number" id="SetLockout" min="1" data-key="FailedAttemptsBeforeLockout" /><div class="fieldDescription">Counted over 10 minutes; the lockout lasts 15 minutes.</div></div>
                     </div>
                     <div style="margin:1.2em 0 1.5em"><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="SetCode" data-key="AllowCodeChanges" /><span>Allow proposals that install plugins, add plugin repositories, change scripts, CSS or HTML that the web client loads, or make someone an administrator</span></label>
                     <div class="fieldDescription">Off is safest: approving one of these by mistake would run code on the server or in every user's browser. When on, they always come with a red warning and the whole body shown.</div></div>
+                    <div style="margin:0 0 1.5em"><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="SetInstalls" data-key="AllowPluginInstalls" /><span>Allow proposals that install or update plugins and change plugin repositories (without allowing other code changes)</span></label>
+                    <div class="fieldDescription">For asking an agent to update or add plugins. Each one still needs your approval, comes with a red warning, and names the plugin, version and source. Plugin installs need a Jellyfin restart. Agent Access itself can't be updated this way.</div></div>
                     <div style="margin:0 0 1.5em"><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="SetHarm" data-key="AllowDestructiveChanges" /><span>Allow proposals that delete things (media, libraries, users, devices, plugins), shut the server down or disable a user</span></label>
                     <div class="fieldDescription">Off is safest. When on, they come with a red "Destructive" warning.</div></div>
                     <div class="aa-field"><label for="SetBlocked">Also never allow proposals to these API paths</label><textarea id="SetBlocked" data-key="ExtraBlockedPaths" placeholder="/Library/VirtualFolders&#10;/System/Shutdown"></textarea><div class="fieldDescription">One per line, matched from the start of the path. Sign-in, passwords, API keys, first-run setup, backups and Agent Access itself are always blocked.</div></div>
@@ -209,6 +212,8 @@
 
             function $(id) { return page.querySelector('#' + id); }
             function all(sel) { return Array.prototype.slice.call(page.querySelectorAll(sel)); }
+            // Invisible and direction-changing characters, shown as \u escapes wherever proposed values are displayed.
+            function showHidden(s) { return String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF]/g, function (c) { return '\\u' + ('000' + c.charCodeAt(0).toString(16)).slice(-4); }); }
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
             // Jellyfin answers in PascalCase or camelCase depending on version; accept both.
             function pick(o, k) { if (!o) { return undefined; } return o[k] !== undefined ? o[k] : o[k.charAt(0).toLowerCase() + k.slice(1)]; }
@@ -332,6 +337,7 @@
                 if (/^\/System\/Configuration(\/[A-Za-z0-9_\-]+)?$/i.test(bare) || /^\/Plugins\/[0-9a-fA-F\-]{32,36}\/Configuration$/i.test(bare)) {
                     return { path: bare, part: null };
                 }
+                if (/^\/Repositories$/i.test(bare)) { return { path: '/Repositories', part: null }; }
                 var m = /^\/Users\/([0-9a-fA-F\-]{32,36})\/(Policy|Configuration)$/i.exec(bare);
                 if (m) { return { path: '/Users/' + m[1], part: m[2].toLowerCase() === 'policy' ? 'Policy' : 'Configuration' }; }
                 return null;
@@ -366,10 +372,16 @@
                 var rows = keys.filter(function (k) { return JSON.stringify(a[k]) !== JSON.stringify(b[k]); }).map(function (k) {
                     var oldV = k in a ? JSON.stringify(a[k]) : '(not set)';
                     var newV = k in b ? JSON.stringify(b[k]) : '(removed)';
-                    return '<tr><td>' + esc(k) + '</td><td class="aa-old"><div class="aa-cell">' + esc(oldV) + '</div></td><td class="aa-new"><div class="aa-cell">' + esc(newV) + '</div></td></tr>';
+                    return '<tr><td>' + esc(showHidden(k)) + '</td><td class="aa-old"><div class="aa-cell">' + esc(showHidden(oldV)) + '</div></td><td class="aa-new"><div class="aa-cell">' + esc(showHidden(newV)) + '</div></td></tr>';
                 });
                 var kept = Object.keys(hidden).filter(function (k) { return isMarker(hidden[k]); }).length;
                 var note = kept ? '<div class="aa-meta">' + kept + ' hidden value' + (kept === 1 ? '' : 's') + ' (passwords, keys and similar) stay as they are.</div>' : '';
+                // Keeping a saved password or key while pointing the setting at a new server would send that secret there.
+                var moved = keys.filter(function (k) { return JSON.stringify(a[k]) !== JSON.stringify(b[k]) && /(host|url|uri|server|address|endpoint|port|domain|from)(\]|$)/i.test(k); });
+                if (kept && moved.length) {
+                    note = '<div class="aa-warnbox"><b>Check where saved secrets will go.</b> This keeps hidden passwords or keys and also changes ' +
+                        esc(moved.join(', ')) + '. If that is a server the agent controls, the saved secret would be sent to it.</div>' + note;
+                }
                 if (!rows.length) { return '<div class="aa-meta">This doesn\'t change any current value.</div>' + note; }
                 return '<table class="aa-diff"><thead><tr><th>Setting</th><th>Now</th><th>After</th></tr></thead><tbody>' + rows.join('') + '</tbody></table>' + note;
             }
@@ -413,13 +425,17 @@
                         html += '<div class="aa-step">' +
                             (steps.length > 1 ? '<div class="aa-sec-h">Step ' + (i + 1) + ' of ' + steps.length + '</div><div class="aa-reason">' + esc(pick(st, 'Description')) + '</div>' : '') +
                             (pick(st, 'Warning') ? '<div class="aa-warnbox">' + esc(pick(st, 'Warning')) + '</div>' : '') +
-                            '<div class="aa-call"><b>' + esc(pick(st, 'Method')) + '</b>' + esc(pick(st, 'Path')) + '</div>' +
+                            '<div class="aa-call"><b>' + esc(pick(st, 'Method')) + '</b>' + esc(showHidden(pick(st, 'Path'))) + '</div>' +
                             '<div class="aa-preview" data-step="' + i + '"><div class="aa-meta">Loading the current values…</div></div></div>';
                     });
+                    if (steps.some(isRestart)) {
+                        html += '<div class="aa-warnbox"><b>Jellyfin will restart when you approve this.</b> Playback stops for everyone and the server is unavailable for about a minute. ' +
+                            'Everyone signed in gets an on-screen warning first (Settings → Warn people before a restart). <span class="aa-watching">Checking who is watching…</span></div>';
+                    }
                     if (steps.length > 1) { html += '<div class="aa-meta">Steps run in this order and stop at the first one that fails. Each step is checked against the settings as they are when it runs.</div>'; }
                 }
                 html += '<div class="aa-btns">' +
-                    '<button is="emby-button" type="button" class="raised button-submit emby-button aa-approve"><span>' + (isScope ? 'Allow' : 'Approve and run') + '</span></button>' +
+                    '<button is="emby-button" type="button" class="raised button-submit emby-button aa-approve"><span>' + (isScope ? 'Allow' : (!isScope && stepsOf(p).some(isRestart) ? 'Approve and restart Jellyfin' : 'Approve and run')) + '</span></button>' +
                     '<input type="text" class="aa-note" maxlength="500" placeholder="Note for the token (optional)" />' +
                     '<button is="emby-button" type="button" class="raised emby-button aa-reject"><span>Reject</span></button></div>' +
                     '<div class="aa-msg"></div>';
@@ -428,6 +444,14 @@
 
                 if (!isScope) {
                     stepsOf(p).forEach(function (st, i) { previewStep(st, card.querySelector('.aa-preview[data-step="' + i + '"]')); });
+                    var watching = card.querySelector('.aa-watching');
+                    if (watching) {
+                        activeSessions().then(function (s) {
+                            watching.textContent = s.watching.length
+                                ? s.watching.length + ' playing right now, ' + s.all.length + ' signed in.'
+                                : (s.all.length ? 'Nobody is playing anything right now; ' + s.all.length + ' signed in.' : 'Nobody is signed in right now.');
+                        });
+                    }
                 }
 
                 card.querySelector('.aa-approve').addEventListener('click', function () {
@@ -436,7 +460,7 @@
                     msg.textContent = isScope ? 'Allowing…' : 'Running…'; msg.className = 'aa-msg';
                     var done = isScope
                         ? api('POST', 'Proposals/' + id + '/Approve', { Hours: card.querySelector('.aa-hours') ? parseInt(card.querySelector('.aa-hours').value, 10) : 0, Note: note })
-                        : run(id, note);
+                        : run(id, note, function (t) { msg.textContent = t; msg.className = 'aa-msg'; });
                     done.then(function (text) {
                         msg.textContent = typeof text === 'string' ? text : 'Allowed.'; msg.className = 'aa-msg aa-ok';
                         setTimeout(load, 1200);
@@ -492,7 +516,7 @@
                     if (raw) {
                         var pretty = raw;
                         try { pretty = JSON.stringify(JSON.parse(raw), null, 2); } catch (e) { }
-                        out += '<details' + (current === null || /^Runs new code/.test(pick(st, 'Warning') || '') ? ' open' : '') + '><summary>Body sent</summary><pre class="aa-json">' + esc(pretty) + '</pre></details>';
+                        out += '<details' + (current === null || /^Runs new code/.test(pick(st, 'Warning') || '') ? ' open' : '') + '><summary>Body sent</summary><pre class="aa-json">' + esc(showHidden(pretty)) + '</pre></details>';
                         if (/\[redacted(-email|-ip)?\]/.test(raw)) {
                             out += '<div class="aa-cautionbox">The body contains a blanked-out value inside some text. Approving would save that placeholder text.</div>';
                         }
@@ -504,12 +528,69 @@
             }
 
             // Approves a change, runs each step with the administrator's sign-in, and reports the results back.
-            function run(id, note) {
+            function isRestart(st) {
+                return String(pick(st, 'Method')).toUpperCase() === 'POST' && /^\/System\/Restart\/?$/i.test(String(pick(st, 'Path')).split('?')[0]);
+            }
+
+            function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+            // Sessions that are open now; "watching" ones are playing something.
+            function activeSessions() {
+                return call('GET', '/Sessions?activeWithinSeconds=600').then(function (r) {
+                    var list = r.ok && Array.isArray(r.json) ? r.json : [];
+                    return { all: list, watching: list.filter(function (x) { return pick(x, 'NowPlayingItem'); }) };
+                }, function () { return { all: [], watching: [] }; });
+            }
+
+            // Tells everyone signed in that the server is about to restart, then counts down. The first message stays on
+            // screen until dismissed (no timeout); a short reminder follows 10 seconds before.
+            function warnBeforeRestart(seconds, progress) {
+                if (!seconds) { return Promise.resolve(); }
+                return activeSessions().then(function (s) {
+                    function send(text, timeoutMs) {
+                        var m = { Header: 'Server restarting', Text: text };
+                        if (timeoutMs) { m.TimeoutMs = timeoutMs; }
+                        return Promise.all(s.all.map(function (x) {
+                            return call('POST', '/Sessions/' + encodeURIComponent(pick(x, 'Id')) + '/Message', m).catch(function () { return null; });
+                        }));
+                    }
+                    return send('This Jellyfin server will restart in ' + seconds + ' seconds. Playback will stop and the server will be back in about a minute.').then(function () {
+                        var left = seconds;
+                        function tick() {
+                            if (left <= 0) { return Promise.resolve(); }
+                            progress('Warned ' + s.all.length + ' signed-in session(s). Restarting in ' + left + ' s…');
+                            var reminder = left === 10 && seconds > 15 ? send('Restarting in 10 seconds.', 8000) : Promise.resolve();
+                            left -= 1;
+                            return reminder.then(function () { return wait(1000); }).then(tick);
+                        }
+                        return tick();
+                    });
+                });
+            }
+
+            // After a restart the server is down for a while; report once it answers again.
+            function reportWhenBack(send, progress) {
+                var tries = 0;
+                function attempt() {
+                    return send().catch(function () {
+                        tries += 1;
+                        if (tries > 60) { throw new Error('Jellyfin is restarting. The result will show as "Approved, no result" until you check it.'); }
+                        progress('Jellyfin is restarting… waiting for it to come back (' + (tries * 3) + ' s).');
+                        return wait(3000).then(attempt);
+                    });
+                }
+                return attempt();
+            }
+
+            function run(id, note, progress) {
+                progress = progress || function () {};
                 return api('POST', 'Proposals/' + id + '/Approve', { Note: note }).then(function (p) {
                     var steps = stepsOf(p);
                     var results = [];
+                    var restarted = false;
                     function report(status, body) {
-                        return api('POST', 'Proposals/' + id + '/Result', { Status: status, Body: body, Steps: results });
+                        var send = function () { return api('POST', 'Proposals/' + id + '/Result', { Status: status, Body: body, Steps: results }); };
+                        return restarted ? reportWhenBack(send, progress) : send();
                     }
                     function fail(label, text, status) {
                         var m = label + text + (steps.length > 1 ? ' Later steps were not run.' : '');
@@ -524,7 +605,13 @@
                         }
                         var st = steps[i];
                         var label = steps.length > 1 ? 'Step ' + (i + 1) + ': ' : '';
-                        return fetchCurrent(st).then(function (current) {
+                        var before = isRestart(st)
+                            ? ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+                                var sec = c && typeof c.RestartWarningSeconds === 'number' ? c.RestartWarningSeconds : 30;
+                                return warnBeforeRestart(Math.max(0, Math.min(300, sec)), progress);
+                            }).then(function () { progress('Restarting Jellyfin…'); restarted = true; })
+                            : Promise.resolve();
+                        return before.then(function () { return fetchCurrent(st); }).then(function (current) {
                             var prepared;
                             try { prepared = prepareBody(st, current); } catch (e) {
                                 results.push({ Status: 0, Body: e.message });
@@ -635,7 +722,7 @@
                         (pick(p, 'ResultStatus') != null ? ' · answer ' + esc(pick(p, 'ResultStatus')) : '') + '</div>' + detail +
                         (pick(p, 'Note') ? '<div class="aa-reason">Note: ' + esc(pick(p, 'Note')) + '</div>' : '') +
                         (pick(p, 'Reason') ? '<details><summary>Reason given</summary><div class="aa-reason">' + esc(pick(p, 'Reason')) + '</div></details>' : '') +
-                        (result ? '<details><summary>Result</summary><pre class="aa-json">' + esc(result) + '</pre></details>' : '') + '</div>';
+                        (result ? '<details><summary>Result</summary><pre class="aa-json">' + esc(showHidden(result)) + '</pre></details>' : '') + '</div>';
                 }).join('');
             }
 
@@ -898,7 +985,7 @@
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
                     all('#SettingsForm [data-key]').forEach(function (el) {
                         var k = el.getAttribute('data-key');
-                        c[k] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Math.max(1, parseInt(el.value || '1', 10)) : el.value;
+                        c[k] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Math.max(el.min !== '' ? parseInt(el.min, 10) : 1, parseInt(el.value === '' ? (el.min || '1') : el.value, 10)) : el.value;
                     });
                     return ApiClient.updatePluginConfiguration(pluginId, c);
                 }).then(function (r) {

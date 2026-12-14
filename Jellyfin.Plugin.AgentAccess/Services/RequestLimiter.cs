@@ -35,8 +35,25 @@ public class RequestLimiter
         }
     }
 
+    /// <summary>
+    /// IPv6 addresses are counted per /64, the block one home or server usually gets; otherwise one caller could try a
+    /// new address for every guess.
+    /// </summary>
+    public static string Key(string address)
+    {
+        if (System.Net.IPAddress.TryParse(address, out var ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && !ip.IsIPv4MappedToIPv6)
+        {
+            var b = ip.GetAddressBytes();
+            Array.Clear(b, 8, 8);
+            return new System.Net.IPAddress(b) + "/64";
+        }
+
+        return address;
+    }
+
     public bool IsLockedOut(string address)
     {
+        address = Key(address);
         if (!_failures.TryGetValue(address, out var f))
         {
             return false;
@@ -52,6 +69,12 @@ public class RequestLimiter
     public bool Fail(string address, int maxFailures)
     {
         var now = DateTime.UtcNow;
+        address = Key(address);
+        if (_failures.Count > 10000)
+        {
+            Prune(now);
+        }
+
         var f = _failures.GetOrAdd(address, _ => new Failures());
         lock (f)
         {
@@ -65,6 +88,21 @@ public class RequestLimiter
             }
 
             return false;
+        }
+    }
+
+    // Forgets addresses with no recent failures and no lockout, so memory can't grow without end.
+    private void Prune(DateTime now)
+    {
+        foreach (var (key, f) in _failures)
+        {
+            lock (f)
+            {
+                if (f.LockedUntil <= now && f.Times.All(t => now - t > FailureWindow))
+                {
+                    _failures.TryRemove(key, out _);
+                }
+            }
         }
     }
 

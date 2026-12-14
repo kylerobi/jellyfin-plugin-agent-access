@@ -10,6 +10,7 @@ using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.AgentAccess.Data;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
+using MediaBrowser.Common.Updates;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Entities;
@@ -48,6 +49,7 @@ public class ServerReader
     private readonly IServerConfigurationManager _config;
     private readonly IApplicationPaths _paths;
     private readonly Redactor _redact;
+    private readonly IInstallationManager _installs;
     private readonly ILogger<ServerReader> _logger;
 
     public ServerReader(
@@ -61,6 +63,7 @@ public class ServerReader
         IServerConfigurationManager config,
         IApplicationPaths paths,
         Redactor redact,
+        IInstallationManager installs,
         ILogger<ServerReader> logger)
     {
         _host = host;
@@ -73,8 +76,89 @@ public class ServerReader
         _config = config;
         _paths = paths;
         _redact = redact;
+        _installs = installs;
         _logger = logger;
     }
+
+    /// <summary>The plugin repositories, as POST /Repositories expects them back (private hosts hidden unless the hosts scope).</summary>
+    public JsonNode? Repositories(AgentToken t)
+    {
+        var node = JsonSerializer.SerializeToNode(_config.Configuration.PluginRepositories);
+        return _redact.Settings(node, t, "repositories");
+    }
+
+    /// <summary>Plugins offered by the server's repositories, newest compatible versions first, with the install call for each.</summary>
+    public async Task<object> Packages(AgentToken t, string? search, CancellationToken ct)
+    {
+        var server = _host.ApplicationVersion;
+        var installed = _plugins.Plugins.GroupBy(p => p.Id).ToDictionary(g => g.Key, g => g.Max(p => p.Version));
+        var all = await _installs.GetAvailablePackages(ct).ConfigureAwait(false);
+        return all
+            .Where(p => string.IsNullOrWhiteSpace(search) || p.Name.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase))
+            .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(p =>
+            {
+                var versions = p.Versions
+                    .Where(v => !global::System.Version.TryParse(v.TargetAbi, out var abi) || abi <= server)
+                    .OrderByDescending(v => global::System.Version.TryParse(v.Version, out var x) ? x : new global::System.Version(0, 0))
+                    .ToList();
+                installed.TryGetValue(p.Id, out var have);
+                var newest = versions.FirstOrDefault();
+                global::System.Version.TryParse(newest?.Version, out var newestV);
+                var self = p.Id == Guid.Parse(Plugin.PluginGuid);
+                return new
+                {
+                    p.Name,
+                    Id = p.Id.ToString("D"),
+                    p.Category,
+                    Overview = _redact.Text(p.Overview, t),
+                    InstalledVersion = have?.ToString(),
+                    UpdateAvailable = have is not null && newestV is not null && newestV > have,
+                    Versions = versions.Take(3).Select(v => new
+                    {
+                        v.Version,
+                        v.TargetAbi,
+                        v.RepositoryName,
+                        Changelog = Clip(_redact.Text(v.Changelog, t), 400),
+                    }),
+                    Install = self || newest is null ? null
+                        : $"POST /Packages/Installed/{Uri.EscapeDataString(p.Name)}?assemblyGuid={p.Id:N}&version={newest.Version}",
+                    Note = self ? "Agent Access can't be installed or updated by a proposal; the administrator updates it from the Dashboard."
+                        : newest is null ? "No version for this server's Jellyfin version." : null,
+                };
+            })
+            .ToList();
+    }
+
+    private static string Clip(string s, int max) => s.Length <= max ? s : s[..max] + "…";
+
+    /// <summary>
+    /// True for calls that only install or update a catalog plugin, or change the plugin repository list. These can be
+    /// allowed on their own (AllowPluginInstalls) without allowing script/CSS changes.
+    /// </summary>
+    public static bool IsPluginInstall(string method, string path)
+    {
+        if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var p = ChangePolicy.Normalise(ChangePolicy.Split(path).Path);
+        return (p.StartsWith("/Packages/Installed/", StringComparison.OrdinalIgnoreCase) && p.IndexOf('/', "/Packages/Installed/".Length) < 0)
+            || p.Equals("/Repositories", StringComparison.OrdinalIgnoreCase)
+            || p.Equals("/System/Configuration", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Whether the settings let this code-running call be proposed and approved.</summary>
+    /// <param name="risk">What <see cref="CodeRisk"/> said about the call. "Allow plugin installs" covers only the
+    /// install and repository risks, not, say, an ffmpeg path sent in the same /System/Configuration body.</param>
+    public static bool CodeChangeAllowed(Configuration.PluginConfiguration c, string method, string path, string? risk) =>
+        c.AllowCodeChanges || (c.AllowPluginInstalls && IsPluginInstall(method, path) && (risk is null || IsInstallRisk(risk)));
+
+    public const string InstallRisk = "Installs plugins or changes where plugins are downloaded from. A plugin runs with full control of the server.";
+    public const string RepositoryRisk = "Adds or changes a plugin repository. Plugins installed from it run with full control of the server.";
+
+    public static bool IsInstallRisk(string risk) => risk == InstallRisk || risk == RepositoryRisk;
 
     public object System(AgentToken t)
     {
@@ -132,6 +216,7 @@ public class ServerReader
                 w.ScheduledTask.Key,
                 w.Name,
                 w.Category,
+                w.Description,
                 State = w.State.ToString(),
                 w.CurrentProgress,
                 LastResult = w.LastExecutionResult is null ? null : new
@@ -142,8 +227,130 @@ public class ServerReader
                     ErrorMessage = _redact.Text(w.LastExecutionResult.ErrorMessage, t),
                     LongErrorMessage = Truncate(_redact.Text(w.LastExecutionResult.LongErrorMessage, t), 4000),
                 },
+                Caution = TaskCaution(w.ScheduledTask.Key),
+                Run = $"POST /ScheduledTasks/Running/{w.Id}  (as a proposal)",
+                Stop = $"DELETE /ScheduledTasks/Running/{w.Id}  (as a proposal, while it runs)",
             })
             .ToList();
+
+    /// <summary>For POST /Repositories: names the repositories a proposal adds and removes, or null when the path isn't that.</summary>
+    public string? RepositoryChanges(string method, string path, string body)
+    {
+        var p = ChangePolicy.Normalise(ChangePolicy.Split(path).Path);
+        if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase) || !p.Equals("/Repositories", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var now = _config.Configuration.PluginRepositories.ToList();
+        var sent = new List<(string Name, string Url)>();
+        try
+        {
+            if (JsonNode.Parse(body) is JsonArray arr)
+            {
+                foreach (var o in arr.OfType<JsonObject>())
+                {
+                    string Get(string k) => o.FirstOrDefault(kv => kv.Key.Equals(k, StringComparison.OrdinalIgnoreCase)).Value?.ToString() ?? string.Empty;
+                    sent.Add((Get("Name"), Get("Url")));
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            return "The body isn't a list of repositories.";
+        }
+
+        var added = sent.Where(x => !Redactor.IsMarker(x.Url) && !now.Any(r => string.Equals(r.Url, x.Url, StringComparison.OrdinalIgnoreCase))).ToList();
+        var kept = sent.Count - added.Count;
+        var removed = now.Count - kept;
+        var parts = new List<string>();
+        if (added.Count > 0)
+        {
+            parts.Add("Adds plugin source " + string.Join(", ", added.Select(a => $"\"{Text.Clean(a.Name, 80)}\" ({DescribeSource(a.Url)})")) + ". Plugins installed from it run with full control of the server; only approve sources you trust.");
+        }
+
+        if (removed > 0)
+        {
+            parts.Add($"Removes {removed} of the {now.Count} current repositories (the body must list every repository to keep).");
+        }
+
+        return parts.Count == 0 ? "Keeps the same repositories." : string.Join(" ", parts);
+    }
+
+    /// <summary>A repository address for the approval card: cleaned, capped, and flagged when it isn't plain public https.</summary>
+    private static string DescribeSource(string url)
+    {
+        var shown = Text.Clean(url, 300);
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || (u.Scheme != Uri.UriSchemeHttps && u.Scheme != Uri.UriSchemeHttp))
+        {
+            return shown + "; NOT an http(s) address";
+        }
+
+        var notes = new List<string>();
+        if (u.Scheme != Uri.UriSchemeHttps)
+        {
+            notes.Add("not https, so anyone on the way can swap the plugins");
+        }
+
+        if (global::System.Net.IPAddress.TryParse(u.Host.Trim('[', ']'), out var ip) && (global::System.Net.IPAddress.IsLoopback(ip) || IsPrivate(ip)))
+        {
+            notes.Add("a private or local address: the server would fetch it from inside your network");
+        }
+        else if (u.IsLoopback || u.Host.EndsWith(".local", StringComparison.OrdinalIgnoreCase) || !u.Host.Contains('.', StringComparison.Ordinal))
+        {
+            notes.Add("a local name: the server would fetch it from inside your network");
+        }
+
+        return notes.Count == 0 ? shown : shown + "; " + string.Join("; ", notes);
+    }
+
+    private static bool IsPrivate(global::System.Net.IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6)
+        {
+            ip = ip.MapToIPv4();
+        }
+
+        var b = ip.GetAddressBytes();
+        return ip.AddressFamily == global::System.Net.Sockets.AddressFamily.InterNetwork
+            ? b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] < 32) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254) || b[0] == 0 || (b[0] == 100 && b[1] >= 64 && b[1] < 128)
+            : ip.IsIPv6LinkLocal || ip.IsIPv6UniqueLocal || ip.IsIPv6SiteLocal;
+    }
+
+    /// <summary>Why running a task deserves a second look, or null for routine ones.</summary>
+    public static string? TaskCaution(string? key) => key switch
+    {
+        "RefreshLibrary" => "Scans every library. It can take a long time and load the server and disks.",
+        "PluginUpdates" => "Installs updates for every plugin that has one. Plugins run with full control of the server; Jellyfin needs a restart afterwards.",
+        "DeleteCacheFiles" or "CleanCollectionsAndPlaylists" or "CleanActivityLogTask" or "CleanupUserDataTask" or "DeleteTranscodeFiles" or "CleanDatabase" or "MediaSegmentExtractionTask" =>
+            "Deletes files or records that Jellyfin considers no longer needed. This can't be undone.",
+        "CleanLogFiles" => "Deletes old log files. This can't be undone.",
+        "RefreshPeople" or "RefreshChapterImages" or "KeyframeExtraction" or "TrickplayImageGeneration" or "AudioNormalization" =>
+            "Heavy: works through the whole library and can load the server for a long time.",
+        _ => null,
+    };
+
+    /// <summary>Describes a run/stop call on a scheduled task for the approval card, or null when the path isn't one.</summary>
+    public string? TaskCall(string method, string path)
+    {
+        var p = ChangePolicy.Normalise(ChangePolicy.Split(path).Path);
+        var m = global::System.Text.RegularExpressions.Regex.Match(p, @"(?i)^/ScheduledTasks/Running/([0-9a-f\-]{32,36})$");
+        if (!m.Success)
+        {
+            return null;
+        }
+
+        var w = _tasks.ScheduledTasks.FirstOrDefault(x => string.Equals(x.Id, m.Groups[1].Value.Replace("-", string.Empty, StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase));
+        if (w is null)
+        {
+            return "Scheduled task " + m.Groups[1].Value + " isn't on this server.";
+        }
+
+        var last = w.LastExecutionResult is { } r ? $" Last run {r.EndTimeUtc:u}: {r.Status}." : " It hasn't run yet.";
+        var verb = string.Equals(method, "DELETE", StringComparison.OrdinalIgnoreCase) ? "Stops the running scheduled task" : "Runs the scheduled task";
+        var caution = TaskCaution(w.ScheduledTask.Key);
+        return $"{verb} \"{w.Name}\" ({w.Category}): {w.Description}{last}" + (caution is null ? string.Empty : " Caution: " + caution);
+    }
 
     public object Libraries(AgentToken t)
     {
@@ -280,9 +487,21 @@ public class ServerReader
             string? line;
             while ((line = await reader.ReadLineAsync(ct).ConfigureAwait(false)) is not null)
             {
-                if (!string.IsNullOrEmpty(contains) && !line.Contains(contains, StringComparison.OrdinalIgnoreCase))
+                // The search runs on the line as the agent will see it (redacted): searching the raw text would let the
+                // agent guess hidden values a letter at a time from the match counts.
+                var shown = line;
+                if (!string.IsNullOrEmpty(contains))
                 {
-                    continue;
+                    if (!line.Contains(contains, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    shown = _redact.Text(line, t);
+                    if (!shown.Contains(contains, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
                 }
 
                 matched++;
@@ -291,7 +510,7 @@ public class ServerReader
                     lines.Dequeue();
                 }
 
-                lines.Enqueue(line);
+                lines.Enqueue(shown);
             }
         }
 
@@ -427,7 +646,7 @@ public class ServerReader
         var p = ChangePolicy.Normalise(ChangePolicy.Split(path).Path);
         if (p.StartsWith("/packages", StringComparison.OrdinalIgnoreCase) || p.StartsWith("/repositories", StringComparison.OrdinalIgnoreCase))
         {
-            return "Installs plugins or changes where plugins are downloaded from. A plugin runs with full control of the server.";
+            return InstallRisk;
         }
 
         if (p.StartsWith("/system/configuration/branding", StringComparison.OrdinalIgnoreCase))
@@ -440,6 +659,7 @@ public class ServerReader
             return "Calls a plugin that adds scripts, styles or pages to the web client. What it saves runs in every user's browser.";
         }
 
+        var node = ChangePolicy.Parse(body);
         var m = PluginPath.Match(p);
         if (m.Success && Guid.TryParse(m.Groups[1].Value, out var id) && method != "DELETE")
         {
@@ -448,32 +668,50 @@ public class ServerReader
             {
                 return $"Changes {plugin.Name}, which adds scripts, styles or pages to the web client. What it saves runs in every user's browser.";
             }
-        }
 
-        JsonNode? node = null;
-        try
-        {
-            node = string.IsNullOrEmpty(body) ? null : JsonNode.Parse(body);
-        }
-        catch (JsonException)
-        {
-        }
-
-        if (p.Equals("/system/configuration", StringComparison.OrdinalIgnoreCase) && node is JsonObject cfg)
-        {
-            var sent = cfg.FirstOrDefault(kv => kv.Key.Equals("PluginRepositories", StringComparison.OrdinalIgnoreCase)).Value as JsonArray;
-            if (sent is not null)
+            // Any plugin's CSS, HTML or script settings (for example a sign-up page's custom CSS) end up in browsers too.
+            if (plugin?.Instance is MediaBrowser.Common.Plugins.IHasPluginConfiguration hc && node is not null && ChangedMarkup(hc.Configuration, node) is { } field)
             {
-                var now = _config.Configuration.PluginRepositories.Select(r => r.Url ?? string.Empty).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var urls = sent.Select(r => (r as JsonObject)?.FirstOrDefault(kv => kv.Key.Equals("Url", StringComparison.OrdinalIgnoreCase)).Value?.ToString() ?? string.Empty);
-                if (urls.Any(u => !now.Contains(u)))
-                {
-                    return "Adds or changes a plugin repository. Plugins installed from it run with full control of the server.";
-                }
+                return $"Changes {plugin.Name}'s {field}, which is CSS, HTML or script that people's browsers load.";
             }
         }
 
-        if (p.StartsWith("/users", StringComparison.OrdinalIgnoreCase) && body.Contains("IsAdministrator", StringComparison.OrdinalIgnoreCase) && FindTrue(node, "IsAdministrator"))
+        if (p.Equals("/system/configuration", StringComparison.OrdinalIgnoreCase) && node is JsonObject)
+        {
+            // Every key spelled PluginRepositories in any letter case: Jellyfin may read any of them.
+            var now = _config.Configuration.PluginRepositories.Select(r => r.Url ?? string.Empty).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var urls = ChangePolicy.ValuesOf(node, "PluginRepositories").OfType<JsonArray>().SelectMany(a => a)
+                .Select(r => ChangePolicy.ValuesOf(r, "Url").FirstOrDefault()?.ToString() ?? string.Empty);
+            if (urls.Any(u => !now.Contains(u)))
+            {
+                return RepositoryRisk;
+            }
+        }
+
+        // Settings that make Jellyfin run a program of the agent's choosing.
+        if (p.Equals("/system/configuration/livetv", StringComparison.OrdinalIgnoreCase) || p.Equals("/system/configuration", StringComparison.OrdinalIgnoreCase))
+        {
+            var current = _config.GetConfiguration("livetv");
+            var was = current?.GetType().GetProperty("RecordingPostProcessor")?.GetValue(current) as string ?? string.Empty;
+            var wasArgs = current?.GetType().GetProperty("RecordingPostProcessorArguments")?.GetValue(current) as string ?? string.Empty;
+            if (ChangePolicy.ValuesOf(node, "RecordingPostProcessor").Any(v => (v?.ToString() ?? string.Empty) != was)
+                || ChangePolicy.ValuesOf(node, "RecordingPostProcessorArguments").Any(v => (v?.ToString() ?? string.Empty) != wasArgs))
+            {
+                return "Sets the program Jellyfin runs after every recording. It runs on the server with Jellyfin's rights.";
+            }
+        }
+
+        if (p.Equals("/system/mediaencoder/path", StringComparison.OrdinalIgnoreCase)
+            || (p.StartsWith("/system/configuration", StringComparison.OrdinalIgnoreCase)
+                && (ChangePolicy.ValuesOf(node, "EncoderAppPath").Any(v => (v?.ToString() ?? string.Empty) != CurrentEncoderPath())
+                    || ChangePolicy.ValuesOf(node, "EncoderAppPathDisplay").Any(v => (v?.ToString() ?? string.Empty) != CurrentEncoderPath()))))
+        {
+            return "Changes which ffmpeg program Jellyfin runs. Jellyfin runs it for every transcode, with Jellyfin's rights.";
+        }
+
+        // Read from the parsed JSON (so escapes such as \u0049sAdministrator count), any letter case, anywhere, and any
+        // value but false/null: the approving browser re-serialises the body, so Jellyfin sees it the same way.
+        if (p.StartsWith("/users", StringComparison.OrdinalIgnoreCase) && ChangePolicy.ValuesOf(node, "IsAdministrator").Any(ChangePolicy.MaybeTrue))
         {
             return "Makes a user an administrator.";
         }
@@ -481,12 +719,63 @@ public class ServerReader
         return null;
     }
 
-    private static bool FindTrue(JsonNode? node, string key) => node switch
+    private string CurrentEncoderPath()
     {
-        JsonObject o => o.Any(kv => (kv.Key.Equals(key, StringComparison.OrdinalIgnoreCase) && kv.Value is JsonValue v && v.TryGetValue<bool>(out var b) && b) || FindTrue(kv.Value, key)),
-        JsonArray a => a.Any(x => FindTrue(x, key)),
-        _ => false,
-    };
+        var enc = _config.GetConfiguration("encoding");
+        return enc?.GetType().GetProperty("EncoderAppPath")?.GetValue(enc) as string ?? string.Empty;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex MarkupKey = new(@"(?i)(css|html|script|javascript|js|style|stylesheet|template|footer|header)$");
+
+    /// <summary>The first CSS/HTML/script setting the proposed body changes compared with the plugin's current settings, or null.</summary>
+    private static string? ChangedMarkup(object currentConfig, JsonNode proposed)
+    {
+        JsonNode? current;
+        try
+        {
+            current = JsonSerializer.SerializeToNode(currentConfig, currentConfig.GetType(), SettingsJson);
+        }
+        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or JsonException or ArgumentException)
+        {
+            current = null;
+        }
+
+        return ChangedMarkupIn(current, proposed, null);
+    }
+
+    private static string? ChangedMarkupIn(JsonNode? current, JsonNode? proposed, string? key)
+    {
+        switch (proposed)
+        {
+            case JsonObject o:
+                foreach (var kv in o)
+                {
+                    var cur = current is JsonObject co ? co.FirstOrDefault(x => x.Key.Equals(kv.Key, StringComparison.OrdinalIgnoreCase)).Value : null;
+                    if (ChangedMarkupIn(cur, kv.Value, kv.Key) is { } found)
+                    {
+                        return found;
+                    }
+                }
+
+                return null;
+            case JsonArray a:
+                for (var i = 0; i < a.Count; i++)
+                {
+                    var cur = current is JsonArray ca && i < ca.Count ? ca[i] : null;
+                    if (ChangedMarkupIn(cur, a[i], key) is { } found)
+                    {
+                        return found;
+                    }
+                }
+
+                return null;
+            case JsonValue v when key is not null && MarkupKey.IsMatch(key) && v.TryGetValue<string>(out var str):
+                var was = current is JsonValue cv && cv.TryGetValue<string>(out var c) ? c : string.Empty;
+                return string.Equals(str, was, StringComparison.Ordinal) || Redactor.IsMarker(str) ? null : key;
+            default:
+                return null;
+        }
+    }
 
     public sealed record PluginAccessInfo(Guid Id, string Name, bool HasSettings, bool SettingsReadable, string Code, string Reason, string? AdminSetting);
 

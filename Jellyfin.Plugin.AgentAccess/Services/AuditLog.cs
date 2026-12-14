@@ -104,11 +104,7 @@ public sealed class AuditLog : IDisposable
         try
         {
             var tmp = _path + ".tmp";
-            File.WriteAllText(tmp, json);
-            if (!OperatingSystem.IsWindows())
-            {
-                File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            }
+            Data.PrivateFile.Write(tmp, json);
 
             File.Move(tmp, _path, true);
         }
