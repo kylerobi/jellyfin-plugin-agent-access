@@ -212,6 +212,8 @@
 
             function $(id) { return page.querySelector('#' + id); }
             function all(sel) { return Array.prototype.slice.call(page.querySelectorAll(sel)); }
+            // Invisible and direction-changing characters, shown as \u escapes wherever proposed values are displayed.
+            function showHidden(s) { return String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF]/g, function (c) { return '\\u' + ('000' + c.charCodeAt(0).toString(16)).slice(-4); }); }
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
             // Jellyfin answers in PascalCase or camelCase depending on version; accept both.
             function pick(o, k) { if (!o) { return undefined; } return o[k] !== undefined ? o[k] : o[k.charAt(0).toLowerCase() + k.slice(1)]; }
@@ -370,10 +372,16 @@
                 var rows = keys.filter(function (k) { return JSON.stringify(a[k]) !== JSON.stringify(b[k]); }).map(function (k) {
                     var oldV = k in a ? JSON.stringify(a[k]) : '(not set)';
                     var newV = k in b ? JSON.stringify(b[k]) : '(removed)';
-                    return '<tr><td>' + esc(k) + '</td><td class="aa-old"><div class="aa-cell">' + esc(oldV) + '</div></td><td class="aa-new"><div class="aa-cell">' + esc(newV) + '</div></td></tr>';
+                    return '<tr><td>' + esc(showHidden(k)) + '</td><td class="aa-old"><div class="aa-cell">' + esc(showHidden(oldV)) + '</div></td><td class="aa-new"><div class="aa-cell">' + esc(showHidden(newV)) + '</div></td></tr>';
                 });
                 var kept = Object.keys(hidden).filter(function (k) { return isMarker(hidden[k]); }).length;
                 var note = kept ? '<div class="aa-meta">' + kept + ' hidden value' + (kept === 1 ? '' : 's') + ' (passwords, keys and similar) stay as they are.</div>' : '';
+                // Keeping a saved password or key while pointing the setting at a new server would send that secret there.
+                var moved = keys.filter(function (k) { return JSON.stringify(a[k]) !== JSON.stringify(b[k]) && /(host|url|uri|server|address|endpoint|port|domain|from)(\]|$)/i.test(k); });
+                if (kept && moved.length) {
+                    note = '<div class="aa-warnbox"><b>Check where saved secrets will go.</b> This keeps hidden passwords or keys and also changes ' +
+                        esc(moved.join(', ')) + '. If that is a server the agent controls, the saved secret would be sent to it.</div>' + note;
+                }
                 if (!rows.length) { return '<div class="aa-meta">This doesn\'t change any current value.</div>' + note; }
                 return '<table class="aa-diff"><thead><tr><th>Setting</th><th>Now</th><th>After</th></tr></thead><tbody>' + rows.join('') + '</tbody></table>' + note;
             }
@@ -417,7 +425,7 @@
                         html += '<div class="aa-step">' +
                             (steps.length > 1 ? '<div class="aa-sec-h">Step ' + (i + 1) + ' of ' + steps.length + '</div><div class="aa-reason">' + esc(pick(st, 'Description')) + '</div>' : '') +
                             (pick(st, 'Warning') ? '<div class="aa-warnbox">' + esc(pick(st, 'Warning')) + '</div>' : '') +
-                            '<div class="aa-call"><b>' + esc(pick(st, 'Method')) + '</b>' + esc(pick(st, 'Path')) + '</div>' +
+                            '<div class="aa-call"><b>' + esc(pick(st, 'Method')) + '</b>' + esc(showHidden(pick(st, 'Path'))) + '</div>' +
                             '<div class="aa-preview" data-step="' + i + '"><div class="aa-meta">Loading the current values…</div></div></div>';
                     });
                     if (steps.some(isRestart)) {
@@ -508,7 +516,7 @@
                     if (raw) {
                         var pretty = raw;
                         try { pretty = JSON.stringify(JSON.parse(raw), null, 2); } catch (e) { }
-                        out += '<details' + (current === null || /^Runs new code/.test(pick(st, 'Warning') || '') ? ' open' : '') + '><summary>Body sent</summary><pre class="aa-json">' + esc(pretty) + '</pre></details>';
+                        out += '<details' + (current === null || /^Runs new code/.test(pick(st, 'Warning') || '') ? ' open' : '') + '><summary>Body sent</summary><pre class="aa-json">' + esc(showHidden(pretty)) + '</pre></details>';
                         if (/\[redacted(-email|-ip)?\]/.test(raw)) {
                             out += '<div class="aa-cautionbox">The body contains a blanked-out value inside some text. Approving would save that placeholder text.</div>';
                         }
@@ -714,7 +722,7 @@
                         (pick(p, 'ResultStatus') != null ? ' · answer ' + esc(pick(p, 'ResultStatus')) : '') + '</div>' + detail +
                         (pick(p, 'Note') ? '<div class="aa-reason">Note: ' + esc(pick(p, 'Note')) + '</div>' : '') +
                         (pick(p, 'Reason') ? '<details><summary>Reason given</summary><div class="aa-reason">' + esc(pick(p, 'Reason')) + '</div></details>' : '') +
-                        (result ? '<details><summary>Result</summary><pre class="aa-json">' + esc(result) + '</pre></details>' : '') + '</div>';
+                        (result ? '<details><summary>Result</summary><pre class="aa-json">' + esc(showHidden(result)) + '</pre></details>' : '') + '</div>';
                 }).join('');
             }
 

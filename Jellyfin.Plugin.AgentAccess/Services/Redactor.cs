@@ -40,7 +40,7 @@ public partial class Redactor
                 break;
             case "secret":
                 notes.Add("set");
-                if (key is null || !Regex.IsMatch(key, "(?i)pass")) { notes.Add(v.Length + " chars"); }
+                if (key is null || !Regex.IsMatch(key, "(?i)pass|pwd|pin")) { notes.Add(v.Length + " chars"); }
                 break;
             default:
                 notes.Add("set");
@@ -53,6 +53,12 @@ public partial class Redactor
 
     private static bool IsSecretKey(string key, string value)
     {
+        // Any other "...Key" holding a long random-looking value (license keys, keys of services not listed by name).
+        if (key.EndsWith("key", StringComparison.OrdinalIgnoreCase) && LooksRandom(value))
+        {
+            return true;
+        }
+
         if (!SecretName().IsMatch(key) || NotSecretSuffix().IsMatch(key))
         {
             return false;
@@ -60,6 +66,14 @@ public partial class Redactor
 
         // A bare "Key" holding a short word or keystroke (keyboard shortcuts, section keys) isn't a secret.
         return !(key.Equals("key", StringComparison.OrdinalIgnoreCase) && value.Trim().Length <= 12);
+    }
+
+    /// <summary>16+ characters with no spaces, mixing letters and digits: how keys and tokens look, unlike words or names.</summary>
+    private static bool LooksRandom(string value)
+    {
+        var v = value.Trim();
+        return v.Length >= 16 && !v.Contains(' ', StringComparison.Ordinal) && v.Any(char.IsAsciiDigit) && v.Any(char.IsAsciiLetter)
+            && !v.Contains("://", StringComparison.Ordinal) && !v.StartsWith('/');
     }
 
     private static readonly string[] PublicHosts =
@@ -85,7 +99,14 @@ public partial class Redactor
 
         if (uri.AbsolutePath.Length > 1)
         {
-            notes.Add("path " + uri.AbsolutePath.TrimEnd('/'));
+            // Long or odd path parts are often secrets themselves (bot tokens, webhook keys, private topics).
+            var parts = uri.AbsolutePath.TrimEnd('/').Split('/').Select(x => x.Length > 12 || x.Contains(':', StringComparison.Ordinal) || x.Contains('%', StringComparison.Ordinal) ? "…" : x);
+            notes.Add("path " + string.Join('/', parts));
+        }
+
+        if (uri.Query.Length > 1)
+        {
+            notes.Add("has a query");
         }
 
         notes.Add(System.Net.IPAddress.TryParse(uri.Host.Trim('[', ']'), out _) ? "host is an IP" : "host is a name");
@@ -154,7 +175,14 @@ public partial class Redactor
         }
 
         var s = AgentSecret().Replace(text, "[redacted]");
+        s = Jwt().Replace(s, "[redacted]");
+        // One-time links (such as password reset links written to the log) carry their secret after # or in the query.
+        s = UrlFragment().Replace(s, m => m.Groups[1].Value + "[redacted]");
+        s = LinkSecretParam().Replace(s, m => m.Groups[1].Value + "[redacted]");
         s = UrlCredentials().Replace(s, "://[redacted]@");
+        s = UrlTokenUser().Replace(s, "://[redacted]@");
+        s = QuotedSecret().Replace(s, m => m.Groups[1].Value + "[redacted]");
+        s = HeaderSecret().Replace(s, m => m.Groups[1].Value + "[redacted]");
         s = AuthHeader().Replace(s, m => m.Groups[1].Value + "[redacted]");
         s = KeyValueSecret().Replace(s, m => m.Groups[1].Value + "[redacted]");
         s = Email().Replace(s, "[redacted-email]");
@@ -388,16 +416,37 @@ public partial class Redactor
     [GeneratedRegex(@"jfaa_[A-Za-z0-9_\-]{10,}")]
     private static partial Regex AgentSecret();
 
+    [GeneratedRegex(@"\beyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}")]
+    private static partial Regex Jwt();
+
+    [GeneratedRegex(@"(#)[A-Za-z0-9_\-.~%]{16,}")]
+    private static partial Regex UrlFragment();
+
+    [GeneratedRegex(@"(?i)([?&;](?:token|code|key|reset|ticket|sig|signature|auth|secret|hash)=)[^\s&""'#]+")]
+    private static partial Regex LinkSecretParam();
+
+    // A whole token used as the user part of a URL, such as https://ghp_xxx@github.com.
+    [GeneratedRegex(@"://[A-Za-z0-9_\-.~%]{8,}@")]
+    private static partial Regex UrlTokenUser();
+
+    // "Password":"two words", \"AccessToken\":\"...\" (also escaped JSON inside log lines).
+    [GeneratedRegex(@"(?i)(\\?""[\w\-]*(?:pass(?:word|wd|phrase)?|pwd|pw|pin|secret|token|api_?key|cookie|authorization|credential)[\w\-]*\\?""\s*:\s*\\?"")(?:[^""\\]|\\[^""])*")]
+    private static partial Regex QuotedSecret();
+
+    // Authorization: Basic ..., Cookie: ..., Set-Cookie: ..., Proxy-Authorization: ...
+    [GeneratedRegex(@"(?i)\b((?:Proxy-)?Authorization\s*[:=]\s*(?:Basic|Digest|Negotiate|NTLM)\s+|(?:Set-)?Cookie\s*:\s*)[^\r\n""]+")]
+    private static partial Regex HeaderSecret();
+
     [GeneratedRegex(@"://[^/\s:@]+:[^/\s@]+@")]
     private static partial Regex UrlCredentials();
 
     [GeneratedRegex(@"(?i)((?:\b(?:Token|api_key|ApiKey|access_token|X-Emby-Token|X-MediaBrowser-Token|X-Api-Key|X-Agent-Token)\s*[=:]\s*""?)|\bBearer\s+)[A-Za-z0-9._\-+/=]{8,}")]
     private static partial Regex AuthHeader();
 
-    [GeneratedRegex(@"(?i)\b((?:password|passwd|pwd|secret|client_secret|apikey|api_key|private_key|session_key|smtp_?pass\w*)\s*[""']?\s*[=:]\s*[""']?)[^\s""'&,;]+")]
+    [GeneratedRegex(@"(?i)\b((?:password|passwd|passphrase|pwd|pw|pin|secret|client_secret|apikey|api_key|private_key|session_key|smtp_?pass\w*|\w*_token|access_?token|refresh_?token|id_?token|auth_?token|accesskey|secretkey)\s*[""']?\s*[=:]\s*)(?:""[^""\n]*""|'[^'\n]*'|[^\s""'&,;]+)")]
     private static partial Regex KeyValueSecret();
 
-    [GeneratedRegex(@"[A-Za-z0-9._%+\-]+(?:@|%40|&#64;|\\u0040)[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"[A-Za-z0-9._%+\-]+(?:@|%40|%2540|&#64;|&#x40;|&commat;|\\u0040|\\x40)[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", RegexOptions.IgnoreCase)]
     private static partial Regex Email();
 
     [GeneratedRegex(@"(?<![\d.])(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?![\d.])")]
@@ -409,7 +458,7 @@ public partial class Redactor
     [GeneratedRegex(@"(?i)(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?:%\w+)?(?![\w:])")]
     private static partial Regex IPv6();
 
-    [GeneratedRegex(@"(?i)(password|passwd|secret|token|apikey|api_key|privatekey|private_key|credential|cookie|^key$|accesskey|webhook|certificatepassword)")]
+    [GeneratedRegex(@"(?i)(password|passwd|passphrase|secret|token|api_?key|api-key|privatekey|private_key|credential|cookie|^key$|accesskey|webhook|certificatepassword|pass$|pwd$|^pin$|pin_?code$|^auth$|authorization$|jwt$|salt$|^dsn$|connectionstring$|(license|encryption|signing|hmac|client|consumer|master|license|access|secret|private|shared|app)_?key$)")]
     private static partial Regex SecretName();
 
     [GeneratedRegex(@"(?i)(e-?mail|address|recipient|sender|^from|from(name|email|address)|^to$|^to[A-Z]|replyto|reply_to|^cc|bcc|user(name)?$|^login$|login(name|user|email)|domains?$|notify|host$|server$)")]

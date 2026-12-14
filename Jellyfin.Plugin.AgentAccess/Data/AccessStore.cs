@@ -449,11 +449,7 @@ public class AccessStore
     private void Save()
     {
         var tmp = _path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(_state, JsonOptions));
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
+        PrivateFile.Write(tmp, JsonSerializer.Serialize(_state, JsonOptions));
 
         File.Move(tmp, _path, true);
     }

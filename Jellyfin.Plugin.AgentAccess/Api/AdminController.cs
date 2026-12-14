@@ -329,7 +329,7 @@ public class AdminController : ControllerBase
         foreach (var step in running.AllSteps())
         {
             refusal = ChangePolicy.Refuse(step.Method, step.Path, step.Body, Config.ExtraBlockedPaths);
-            if (refusal is null && !ServerReader.CodeChangeAllowed(Config, step.Method, step.Path) && _reader.CodeRisk(step.Method, step.Path, step.Body) is { } risk)
+            if (refusal is null && _reader.CodeRisk(step.Method, step.Path, step.Body) is { } risk && !ServerReader.CodeChangeAllowed(Config, step.Method, step.Path, risk))
             {
                 refusal = risk + " Proposals like this are turned off in Settings.";
             }
@@ -377,7 +377,19 @@ public class AdminController : ControllerBase
         var token = prop is null ? null : _store.Token(prop.TokenId);
         // The assistant can read this result, so it is redacted as if read with no extra scopes.
         var bare = new AgentToken { Id = token?.Id ?? Guid.Empty };
-        string Clean(string? s) => token is null ? string.Empty : _redact.Text(s, bare);
+        // JSON answers get the settings rules too, so secret-named fields are hidden by name, not only by how they look.
+        string Clean(string? s)
+        {
+            if (token is null || string.IsNullOrEmpty(s))
+            {
+                return string.Empty;
+            }
+
+            var json = ChangePolicy.Parse(s);
+            return json is System.Text.Json.Nodes.JsonObject or System.Text.Json.Nodes.JsonArray
+                ? _redact.Settings(json, bare)?.ToJsonString() ?? string.Empty
+                : _redact.Text(s, bare);
+        }
         var stepCount = prop?.Steps.Count ?? 0;
         var results = body.Steps ?? new List<ResultBody>();
         var ok = stepCount > 1

@@ -286,8 +286,8 @@ changes. No scope turns this off.
 
 | What | Shown as |
 | --- | --- |
-| Passwords, API keys, tokens, client secrets, private keys, `Authorization` headers, `user:pass@` in URLs | `__REDACTED:secret, set, 35 chars__` in settings, `[redacted]` in text |
-| Email addresses (also written as `%40`, `&#64;` or `@`) | `__REDACTED:email, valid__` in settings, `[redacted-email]` in text |
+| Passwords, PINs, API keys, tokens, client secrets, private and license keys, JWTs, cookies, `Authorization` headers, `user:pass@` and `token@` in URLs, one-time link secrets (after `#`, or `token=`/`code=` in a query) | `__REDACTED:secret, set, 35 chars__` in settings, `[redacted]` in text |
+| Email addresses (also written as `%40`, `%2540`, `&#64;`, `&#x40;` or `\u0040`) | `__REDACTED:email, valid__` in settings, `[redacted-email]` in text |
 | IP addresses (except loopback) | `__REDACTED:ip, valid__` in settings, `[redacted-ip]` in text |
 
 And unless the token has the matching scope:
@@ -295,7 +295,7 @@ And unless the token has the matching scope:
 | What | Without the scope | Scope |
 | --- | --- | --- |
 | User names, user ids, device names | `user-3f9a`, `__REDACTED:user id, user-3f9a__`, `device-0b12` | `usernames` / `users` |
-| Service URLs on private hosts | `__REDACTED:url, http, port 5055, path /seerr, host is an IP__` | `hosts` |
+| Service URLs on private hosts | `__REDACTED:url, http, port 5055, path /seerr, host is an IP__` (long path parts, which are often keys, show as `…`) | `hosts` |
 | Mail, directory and other server host names | `__REDACTED:host, set__` | `hosts` |
 | File and folder paths | `[data-folder]`, `[log-folder]`, `[library:Movies]/…` in text; `__REDACTED:path, set__` in settings | `paths` |
 
@@ -937,9 +937,12 @@ You can reach the Jellyfin server only through the `agent-access` command (Agent
 | Scopes | Sensitive reads are off by default and can be granted for a limited time or for one thread. |
 | Redaction | Secrets, emails and private addresses are hidden everywhere. Names and paths are hidden unless allowed. |
 | No admin key | Approved changes run from the administrator's browser with their own sign-in. |
-| Fixed blocks | Sign-in, passwords, API keys, setup, backups and Agent Access itself can never be proposed. |
+| Fixed blocks | Sign-in, passwords, API keys, setup (including switching first-run setup back on), new accounts, password reset addresses, backups and Agent Access itself can never be proposed. |
+| Code guard | Plugin installs, repositories, CSS/HTML/scripts (in branding or any plugin's settings), the ffmpeg path, recording post-processors and making administrators count as code changes. Flags such as `IsAdministrator` and `IsDisabled` are read from the parsed JSON, in any letter case or escape. |
+| Log search | `contains=` matches the redacted text, so it can't be used to guess hidden values. |
 | Code and destructive guards | Off by default; when on, these proposals carry a red warning and show the full body. |
-| Clean text | Control, zero-width and text-direction characters are stripped from agent text. The card says so. |
+| Clean text | Control, zero-width and text-direction characters are stripped from agent text. In paths and bodies they're shown as `\u` escapes, and the card says so. |
+| Secrets kept, address changed | A card warns when a settings change keeps a hidden password or key but points the setting at a different host, URL or port. |
 | Checked twice | The rules are checked when a proposal arrives and again when it is approved. |
 | One approval | A proposal runs once. Undecided proposals expire. |
 | Audit log | Every request, refusal, proposal and decision, with time, token and address. |

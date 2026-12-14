@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace Jellyfin.Plugin.AgentAccess.Services;
@@ -54,7 +55,12 @@ public static partial class ChangePolicy
             return "Path must be a Jellyfin API path starting with a single /, such as /ScheduledTasks/Running/{id}.";
         }
 
-        var (bare, _) = Split(path);
+        var (bare, query) = Split(path);
+        if (query.Length > 0 && !SafeQuery().IsMatch(query))
+        {
+            return "The query (after ?) may only use printable ASCII without spaces; percent-encode anything else (%20 for a space).";
+        }
+
         if (!SafePath().IsMatch(bare))
         {
             return "Path contains characters that aren't allowed. Use letters, digits, / _ - . ~ and percent-encoding (%20 for a space), as in /Packages/Installed/Custom%20Tabs.";
@@ -106,11 +112,17 @@ public static partial class ChangePolicy
             return "Body is too large (512 KB at most).";
         }
 
+        if (AccountTakeoverPath().IsMatch(normal))
+        {
+            return "Creating accounts, or changing the address a password reset link is sent to, can never be proposed: either would give the agent a way to sign in.";
+        }
+
+        JsonNode? node = null;
         if (body.Length > 0)
         {
             try
             {
-                using var _ = JsonDocument.Parse(body);
+                node = JsonNode.Parse(body);
             }
             catch (JsonException)
             {
@@ -118,7 +130,70 @@ public static partial class ChangePolicy
             }
         }
 
+        // ServerConfiguration.IsStartupWizardCompleted defaults to false, so leaving it out reopens first-run setup too.
+        // While setup is open, anyone can use the setup pages and browse the server's folders without signing in.
+        if (string.Equals(method, "POST", StringComparison.Ordinal) && normal.Equals("/System/Configuration", StringComparison.OrdinalIgnoreCase))
+        {
+            var wizard = ValuesOf(node, "IsStartupWizardCompleted").ToList();
+            if (wizard.Count == 0 || wizard.Any(v => !IsTrue(v)))
+            {
+                return "Reopening Jellyfin's first-run setup can never be proposed. Send the whole settings object from GET /AgentAccess/Api/Config/Server, with IsStartupWizardCompleted left as true.";
+            }
+        }
+
         return null;
+    }
+
+    /// <summary>Every value stored under <paramref name="key"/> (any letter case) anywhere in the JSON.</summary>
+    public static IEnumerable<JsonNode?> ValuesOf(JsonNode? node, string key)
+    {
+        switch (node)
+        {
+            case JsonObject o:
+                foreach (var kv in o)
+                {
+                    if (kv.Key.Equals(key, StringComparison.OrdinalIgnoreCase))
+                    {
+                        yield return kv.Value;
+                    }
+
+                    foreach (var inner in ValuesOf(kv.Value, key))
+                    {
+                        yield return inner;
+                    }
+                }
+
+                break;
+            case JsonArray a:
+                foreach (var x in a)
+                {
+                    foreach (var inner in ValuesOf(x, key))
+                    {
+                        yield return inner;
+                    }
+                }
+
+                break;
+        }
+    }
+
+    /// <summary>JSON true. Used for "keeps it on" checks such as the setup wizard.</summary>
+    public static bool IsTrue(JsonNode? v) => v is JsonValue j && j.TryGetValue<bool>(out var b) && b;
+
+    /// <summary>Anything but false or null: what to treat as "turns it on" when a value could be read loosely.</summary>
+    public static bool MaybeTrue(JsonNode? v) => v is not null && !(v is JsonValue j && j.TryGetValue<bool>(out var b) && !b);
+
+    /// <summary>Parses a body, or null when it's empty or not JSON.</summary>
+    public static JsonNode? Parse(string body)
+    {
+        try
+        {
+            return string.IsNullOrEmpty(body) ? null : JsonNode.Parse(body);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -149,7 +224,7 @@ public static partial class ChangePolicy
             return "Removes or deletes something. This may not be undoable.";
         }
 
-        if (p.StartsWith("/users", StringComparison.OrdinalIgnoreCase) && DisablesUser().IsMatch(body))
+        if (p.StartsWith("/users", StringComparison.OrdinalIgnoreCase) && ValuesOf(Parse(body), "IsDisabled").Any(MaybeTrue))
         {
             return "Disables a user account, locking that person out.";
         }
@@ -164,8 +239,6 @@ public static partial class ChangePolicy
     [GeneratedRegex(@"(?i)^/ScheduledTasks/Running/[0-9a-f\-]{32,36}$")]
     private static partial Regex StopTask();
 
-    [GeneratedRegex(@"(?i)""IsDisabled""\s*:\s*true")]
-    private static partial Regex DisablesUser();
 
     /// <summary>A warning for risky calls, shown in red on the approval card. Null for ordinary ones.</summary>
     public static string? Warn(string method, string path)
@@ -208,7 +281,27 @@ public static partial class ChangePolicy
 
         if (normal.StartsWith("/system/configuration/network", StringComparison.OrdinalIgnoreCase))
         {
-            return "Changes network settings. A mistake can make the server unreachable.";
+            return "Changes network settings. A mistake can make the server unreachable, and a new known proxy lets that address claim to be anyone (it would get past Agent Access's allowed addresses and lockouts).";
+        }
+
+        if (Regex.IsMatch(normal, @"(?i)^/Sessions/[^/]+/(Message|Command|Playing|System)"))
+        {
+            return "Shows a message or sends a command to someone's screen. Check the text: it will look like it comes from the server.";
+        }
+
+        if (normal.StartsWith("/livetv/tunerhosts", StringComparison.OrdinalIgnoreCase) || normal.StartsWith("/livetv/listingproviders", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Makes the server fetch the address or open the file given here, from inside your network.";
+        }
+
+        if (normal.StartsWith("/environment", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Checks files or folders on the server; the answer tells the agent whether they exist.";
+        }
+
+        if (Regex.IsMatch(normal, @"(?i)^/AccountRequests/Requests/[^/]+/Approve$"))
+        {
+            return "Creates a Jellyfin account for a sign-up request. Check who asked: an agent could have filed the request itself.";
         }
 
         if (normal.StartsWith("/library/virtualfolders", StringComparison.OrdinalIgnoreCase) || normal.StartsWith("/items", StringComparison.OrdinalIgnoreCase) && method == "DELETE")
@@ -247,6 +340,13 @@ public static partial class ChangePolicy
 
     [GeneratedRegex(@"^(?:[A-Za-z0-9/_\-.~]|%[0-9A-Fa-f]{2})+$")]
     private static partial Regex SafePath();
+
+    [GeneratedRegex(@"^\?[\x21-\x7E]*$")]
+    private static partial Regex SafeQuery();
+
+    // POST /Users/New; Password Reset's "set this user's reset address", "send a reset link" and "my own address".
+    [GeneratedRegex(@"(?i)^/Users/New$|^/PasswordReset/(Users/[^/]+/(Email|Send)|Me/)")]
+    private static partial Regex AccountTakeoverPath();
 
     [GeneratedRegex(@"^[A-Za-z0-9/_\-.~ ]+$")]
     private static partial Regex SafeDecoded();

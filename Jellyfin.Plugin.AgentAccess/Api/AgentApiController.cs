@@ -88,7 +88,7 @@ public class AgentApiController : ControllerBase
             "GET /AgentAccess/Api/Libraries                      (libraries)",
             "GET /AgentAccess/Api/Items?search=&type=&libraryId=&missingPrimary=true&start=0&limit=50   (items)",
             "GET /AgentAccess/Api/Logs                           (logs)",
-            "GET /AgentAccess/Api/Logs/{fileName}?tail=500&contains=error   (logs)",
+            "GET /AgentAccess/Api/Logs/{fileName}?tail=500&contains=error   (logs) — contains matches the text as you see it, after hiding",
             "GET /AgentAccess/Api/Activity?start=0&limit=100&since=2026-01-01T00:00:00Z   (activity)",
             "GET /AgentAccess/Api/Sessions                       (sessions)",
             "GET /AgentAccess/Api/Users                          (users)",
@@ -112,7 +112,7 @@ public class AgentApiController : ControllerBase
             "Paths may use percent-encoding for spaces and other ordinary characters, e.g. POST /Packages/Installed/Custom%20Tabs?assemblyGuid=<guid>&version=<version> installs or updates a catalog plugin; GET /Packages gives the exact call. To add a repository, POST /Repositories with the whole list from GET /Repositories plus the new entry (sending only the new one removes the others). Both need the administrator to allow plugin installs in Settings, and a plugin install needs a Jellyfin restart afterwards.",
             "A proposal is a Jellyfin API call (POST, PUT, DELETE or PATCH, path relative to the server root). It runs only after the administrator approves it, with their sign-in, and you can read its result afterwards.",
             "To change settings, send the whole settings object you read from Config, with your edits. Hidden values read as __REDACTED:kind, notes__ (for example __REDACTED:email, valid__ or __REDACTED:secret, set, 35 chars, SPACES at start or end__): they describe the value without showing it, and are not the real value. Sending any __REDACTED...__ value back keeps the value on the server as it is.",
-            "Sign-in, passwords, API keys, first-run setup, backups and Agent Access itself can never be proposed. Code-running changes (plugin installs, repositories, CSS/HTML/scripts the web client loads, making administrators) and destructive changes (deletes, shutdown, disabling users) are refused unless the administrator turned them on.",
+            "Sign-in, passwords, API keys, first-run setup (including turning IsStartupWizardCompleted off), new accounts, password reset addresses, backups and Agent Access itself can never be proposed. Code-running changes (plugin installs, repositories, CSS/HTML/scripts the web client loads, plugin settings that hold CSS/HTML/scripts, the ffmpeg path, recording post-processors, making administrators) and destructive changes (deletes, shutdown, disabling users) are refused unless the administrator turned them on.",
             "Plugin settings can be read only for plugins the administrator allowed. For plugins that keep email addresses (Account Requests, Password Reset), user names, sender names and mail servers are blanked too. Email addresses, passwords, keys and tokens are blanked out everywhere; private server addresses are hidden unless the token has the hosts scope.",
             "Every refusal is JSON: { code, error, adminSetting?, received?, next? }. code is stable (missing_token, token_in_address, invalid_token, token_paused, token_revoked, token_expired, access_paused, address_not_allowed, rate_limited, locked_out, scope_missing, read_only_token, too_large, plugin_not_found, plugin_not_loaded, plugin_settings_not_ticked, plugin_settings_this_plugin, plugin_has_no_settings, plugin_settings_unavailable, plugin_settings_unreadable, unknown_scope, unknown_endpoint, proposal_blocked, code_changes_disabled, plugin_installs_disabled, destructive_changes_disabled, invalid_request, not_found, conflict, too_many); adminSetting names the exact place the administrator changes it; received shows what the plugin understood from your request.",
             "Every proposal needs, in plain words: a title; a description of what it runs; the reason it is needed; and sensitiveInfo, listing any sensitive information it needs or touches (user accounts, hidden settings, file paths, logs, personal data), or [] if none. That is what the administrator reads before approving.",
@@ -349,9 +349,9 @@ public class AgentApiController : ControllerBase
                 ? AgentError.SettingsPage + " → Settings → Also never allow proposals to these API paths (built-in blocks can't be removed)"
                 : null;
             var codeRisk = refusal is null ? _reader.CodeRisk(method, path, json) : null;
-            if (refusal is null && codeRisk is not null && !ServerReader.CodeChangeAllowed(config, method, path))
+            if (refusal is null && codeRisk is not null && !ServerReader.CodeChangeAllowed(config, method, path, codeRisk))
             {
-                var install = ServerReader.IsPluginInstall(method, path);
+                var install = ServerReader.IsPluginInstall(method, path) && ServerReader.IsInstallRisk(codeRisk);
                 refusal = codeRisk + " Proposals like this are turned off (Agent Access → Settings).";
                 refusalCode = install ? "plugin_installs_disabled" : "code_changes_disabled";
                 refusalSetting = install
@@ -403,8 +403,19 @@ public class AgentApiController : ControllerBase
             if (ChangePolicy.Normalise(normal).StartsWith("/Packages/Installed/", StringComparison.OrdinalIgnoreCase))
             {
                 var q = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(ChangePolicy.Split(path).Query is { Length: > 0 } qs ? "?" + qs.TrimStart('?') : string.Empty);
-                var version = q.TryGetValue("version", out var vv) ? " version " + vv.ToString() : " (newest compatible version)";
-                var repo = q.TryGetValue("repositoryUrl", out var rv) ? " from " + rv.ToString() : " from the repositories already on the server";
+                // This line shows in the "noticed by Agent Access" box, so nothing the agent wrote goes in unchecked.
+                if (q.TryGetValue("version", out var vv) && !System.Text.RegularExpressions.Regex.IsMatch(vv.ToString(), @"^[0-9A-Za-z.+\-]{1,40}$"))
+                {
+                    return BadRequest(AgentError.Make("invalid_request", label + "version must be a version number such as 1.2.3.0.", received: new { step = i + 1 }));
+                }
+
+                if (q.TryGetValue("repositoryUrl", out var rv) && !(Uri.TryCreate(rv.ToString(), UriKind.Absolute, out var ru) && (ru.Scheme == Uri.UriSchemeHttps || ru.Scheme == Uri.UriSchemeHttp) && rv.ToString().Length <= 500))
+                {
+                    return BadRequest(AgentError.Make("invalid_request", label + "repositoryUrl must be an http(s) address.", received: new { step = i + 1 }));
+                }
+
+                var version = q.ContainsKey("version") ? " version " + vv.ToString() : " (newest compatible version)";
+                var repo = q.ContainsKey("repositoryUrl") ? " from " + rv.ToString() : " from the repositories already on the server";
                 noticed.Add(label + "Installs or updates the plugin " + ChangePolicy.Normalise(normal)["/Packages/Installed/".Length..] + version + repo + ". It runs with full control of the server. Jellyfin must restart before it is used (Dashboard → Restart).");
             }
 
@@ -423,6 +434,11 @@ public class AgentApiController : ControllerBase
         if (_store.PendingCount(t.Id) >= Math.Max(1, config.MaxPendingPerToken))
         {
             return StatusCode(429, AgentError.Make("too_many", "Too many proposals are waiting. Wait for the administrator, or cancel some."));
+        }
+
+        if (steps.Any(x => Text.HadHidden(Uri.UnescapeDataString(x.Path)) || BodyHasHidden(ChangePolicy.Parse(x.Body))))
+        {
+            noticed.Add("A path or body contains invisible or direction-changing characters (shown as \\u escapes in the body below). They would be saved as they are, so check what the text really says.");
         }
 
         if (new[] { body.Title, body.Description, body.Reason }.Concat(body.SensitiveInfo).Concat(asked.Select(x => x.Description)).Any(Text.HadHidden))
@@ -743,6 +759,14 @@ public class AgentApiController : ControllerBase
         Content(node?.ToJsonString() ?? "null", "application/json; charset=utf-8");
 
     private static string Clip(string? s, int max) => Text.Clean(s, max);
+
+    private static bool BodyHasHidden(System.Text.Json.Nodes.JsonNode? n) => n switch
+    {
+        System.Text.Json.Nodes.JsonObject o => o.Any(kv => Text.HadHidden(kv.Key) || BodyHasHidden(kv.Value)),
+        System.Text.Json.Nodes.JsonArray a => a.Any(BodyHasHidden),
+        System.Text.Json.Nodes.JsonValue v => v.TryGetValue<string>(out var str) && Text.HadHidden(str),
+        _ => false,
+    };
 
     public class ProposalBody
     {
