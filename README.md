@@ -187,10 +187,22 @@ GET  /Threads, GET /Threads/{id}   (updates, including the administrator's repli
 Add `"threadId"` to a proposal or scope request to file it under a thread. A scope granted for a thread ends when the
 thread is closed.
 
+Every refusal is JSON with a stable `code`, a plain-words `error`, and where it helps `adminSetting` (the exact place
+in the Dashboard that controls it), `received` (what the plugin understood from the request) and `next`. `GET /Me`
+lists every plugin with settings, whether this token can read them, and if not, the code and setting that decide it.
+Plugin ids are accepted with or without dashes or braces, in any case, or as the exact plugin name.
+
 To ask for a scope:
 
 ```json
 { "scope": "logs", "reason": "To find why the library scan fails.", "hours": 1 }
+```
+
+To ask for one plugin's settings to be readable (the administrator gets an **Allow** card; it applies to every token with
+the Settings scope and takes effect at once):
+
+```json
+{ "pluginId": "Custom Tabs", "reason": "To check why the tab spacing setting has no effect." }
 ```
 
 ## Build

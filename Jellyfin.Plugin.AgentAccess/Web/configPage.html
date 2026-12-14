@@ -383,7 +383,10 @@
                 if (owner && pick(owner, 'PausedUtc')) { html += '<div class="aa-cautionbox">This token is paused. Resume it on the Tokens tab before approving.</div>'; }
                 if (!isScope && pick(p, 'Description')) { html += section('What it runs', pick(p, 'Description')); }
                 if (pick(p, 'Reason')) { html += section('Why', pick(p, 'Reason')); }
-                if (isScope) {
+                var isPluginAsk = isScope && /^plugin-settings:/.test(pick(p, 'Scope') || '');
+                if (isPluginAsk) {
+                    html += '<div class="aa-cautionbox">Lets every token with the Settings scope read this plugin\'s settings. Passwords, keys and addresses stay hidden. You can untick it later on the Settings tab.</div>';
+                } else if (isScope) {
                     var s = state.scopes.filter(function (x) { return pick(x, 'Key') === pick(p, 'Scope'); })[0];
                     html += '<div class="aa-cautionbox">' + esc(s ? pick(s, 'Description') : pick(p, 'Scope')) + '</div>';
                     if (pick(p, 'ThreadId')) { html += '<div class="aa-meta">Asked for one thread: it ends when that thread is closed, or at the time you pick, whichever comes first.</div>'; }
@@ -421,7 +424,7 @@
                     all('.aa-approve, .aa-reject').forEach(function (b) { b.disabled = true; });
                     msg.textContent = isScope ? 'Allowing…' : 'Running…'; msg.className = 'aa-msg';
                     var done = isScope
-                        ? api('POST', 'Proposals/' + id + '/Approve', { Hours: parseInt(card.querySelector('.aa-hours').value, 10), Note: note })
+                        ? api('POST', 'Proposals/' + id + '/Approve', { Hours: card.querySelector('.aa-hours') ? parseInt(card.querySelector('.aa-hours').value, 10) : 0, Note: note })
                         : run(id, note);
                     done.then(function (text) {
                         msg.textContent = typeof text === 'string' ? text : 'Allowed.'; msg.className = 'aa-msg aa-ok';
@@ -854,8 +857,14 @@
                     return ApiClient.updatePluginConfiguration(pluginId, c);
                 }).then(function (r) {
                     Dashboard.processPluginConfigurationUpdateResult(r);
-                    say('SettingsMsg', 'Saved.', 'ok');
-                    load();
+                    // Read back what the server now has, so a save that didn't take shows up straight away.
+                    return ApiClient.getPluginConfiguration(pluginId).then(function (saved) {
+                        var names = all('#SetPlugins input[data-plugin]').filter(function (x) {
+                            return (saved.ReadablePluginSettings || '').replace(/-/g, '').toLowerCase().indexOf(x.getAttribute('data-plugin')) >= 0;
+                        }).map(function (x) { return x.parentNode.querySelector('span').firstChild.textContent.trim(); });
+                        say('SettingsMsg', 'Saved. Tokens with the Settings scope can read: ' + (names.length ? names.join(', ') : 'no plugin settings') + '.', 'ok');
+                        load();
+                    });
                 }, function () { Dashboard.hideLoadingMsg(); say('SettingsMsg', 'Couldn\'t save.', 'err'); });
                 return false;
             });

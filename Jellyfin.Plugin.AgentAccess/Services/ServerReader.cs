@@ -114,7 +114,11 @@ public class ServerReader
                 p.IsEnabledAndSupported,
                 p.RestartRequired,
                 HasSettings = p.Instance is IHasPluginConfiguration,
-                SettingsReadable = p.Instance is IHasPluginConfiguration && PluginSettingsReadable(p.Id),
+                SettingsReadable = p.Instance is IHasPluginConfiguration && t.HasScope(Scopes.Config) && PluginSettingsReadable(p.Id),
+                SettingsAccess = p.Id == Guid.Parse(Plugin.PluginGuid) ? "plugin_settings_this_plugin"
+                    : p.Instance is not IHasPluginConfiguration ? "plugin_has_no_settings"
+                    : !t.HasScope(Scopes.Config) ? "scope_missing"
+                    : PluginSettingsReadable(p.Id) ? "readable" : "plugin_settings_not_ticked",
                 Folder = _redact.Path(p.Path, t),
             })
             .ToList();
@@ -484,6 +488,57 @@ public class ServerReader
         _ => false,
     };
 
+    public sealed record PluginAccessInfo(Guid Id, string Name, bool HasSettings, bool SettingsReadable, string Code, string Reason, string? AdminSetting);
+
+    /// <summary>Finds an installed plugin by id (any GUID format) or exact name.</summary>
+    public (Guid Id, string Name)? FindPlugin(string idOrName)
+    {
+        var raw = (idOrName ?? string.Empty).Trim();
+        var plugins = _plugins.Plugins.ToList();
+        if (Guid.TryParse(raw.Trim('{', '}'), out var g))
+        {
+            var p = plugins.FirstOrDefault(x => x.Id == g);
+            return p is null ? null : (p.Id, p.Name);
+        }
+
+        var byName = plugins.FirstOrDefault(x => string.Equals(x.Name, Uri.UnescapeDataString(raw), StringComparison.OrdinalIgnoreCase));
+        return byName is null ? null : (byName.Id, byName.Name);
+    }
+
+    /// <summary>For each installed plugin: can this token read its settings, and if not, exactly why.</summary>
+    public List<PluginAccessInfo> PluginAccess(AgentToken t)
+    {
+        var self = Guid.Parse(Plugin.PluginGuid);
+        var tick = AgentError.SettingsPage + " → Settings → \"Plugins whose settings tokens may read\" → tick the plugin → Save";
+        return _plugins.Plugins
+            .GroupBy(p => p.Id)
+            .Select(grp => grp.OrderByDescending(p => p.Instance is not null).ThenByDescending(p => p.Version).First())
+            .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(p =>
+            {
+                var has = p.Instance is IHasPluginConfiguration;
+                if (p.Id == self)
+                {
+                    return new PluginAccessInfo(p.Id, p.Name, has, false, "plugin_settings_this_plugin", "Agent Access's own settings can never be read by a token.", null);
+                }
+
+                if (!has)
+                {
+                    return new PluginAccessInfo(p.Id, p.Name, false, false, "plugin_has_no_settings", p.Instance is null ? "This plugin isn't loaded (disabled, failed or waiting for a restart)." : "This plugin has no settings to read.", null);
+                }
+
+                if (!t.HasScope(Scopes.Config))
+                {
+                    return new PluginAccessInfo(p.Id, p.Name, true, false, "scope_missing", "This token doesn't have the Settings (config) scope.", AgentError.SettingsPage + " → Tokens → Edit → Settings scope");
+                }
+
+                return PluginSettingsReadable(p.Id)
+                    ? new PluginAccessInfo(p.Id, p.Name, true, true, "readable", ChangePolicy.IsPersonalDataPlugin(p.Id) ? "Readable; addresses, user names and secrets are hidden." : "Readable; secrets are hidden.", null)
+                    : new PluginAccessInfo(p.Id, p.Name, true, false, "plugin_settings_not_ticked", $"The administrator hasn't ticked {p.Name} as readable.", tick);
+            })
+            .ToList();
+    }
+
     /// <summary>Only plugins the administrator ticked in Settings (never this one).</summary>
     public static bool PluginSettingsReadable(Guid id)
     {
@@ -492,9 +547,23 @@ public class ServerReader
             return false;
         }
 
-        var allowed = (Plugin.Instance?.Configuration.ReadablePluginSettings ?? string.Empty)
-            .Split(new[] { '\n', ',', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        return allowed.Any(a => Guid.TryParse(a, out var g) && g == id);
+        return AllowedPluginIds().Contains(id);
+    }
+
+    /// <summary>The ids ticked in Settings, whatever separators or GUID format they were saved with.</summary>
+    public static HashSet<Guid> AllowedPluginIds()
+    {
+        var raw = Plugin.Instance?.Configuration.ReadablePluginSettings ?? string.Empty;
+        var set = new HashSet<Guid>();
+        foreach (global::System.Text.RegularExpressions.Match m in global::System.Text.RegularExpressions.Regex.Matches(raw, @"\{?[0-9A-Fa-f]{8}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{12}\}?"))
+        {
+            if (Guid.TryParse(m.Value.Trim('{', '}'), out var g))
+            {
+                set.Add(g);
+            }
+        }
+
+        return set;
     }
 
     public JsonNode? PluginConfig(AgentToken t, Guid id)

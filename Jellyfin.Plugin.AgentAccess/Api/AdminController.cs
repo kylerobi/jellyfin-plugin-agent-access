@@ -247,6 +247,32 @@ public class AdminController : ControllerBase
             return Conflict(new { error = "The token that proposed this is paused. Resume it before approving." });
         }
 
+        if (p.Kind == ProposalKind.Scope && p.Scope.StartsWith("plugin-settings:", StringComparison.Ordinal))
+        {
+            var pid = Guid.Parse(p.Scope["plugin-settings:".Length..]);
+            var done = _store.Transition(id, ProposalStatus.Pending, x =>
+            {
+                x.Status = ProposalStatus.Done;
+                x.DecidedUtc = x.FinishedUtc = DateTime.UtcNow;
+                x.DecidedBy = AdminName;
+                x.Note = string.IsNullOrWhiteSpace(body?.Note) ? null : body!.Note!.Trim();
+            });
+            if (done is null)
+            {
+                return Conflict(new { error = "This proposal was already decided." });
+            }
+
+            if (!ServerReader.AllowedPluginIds().Contains(pid))
+            {
+                var current = Config.ReadablePluginSettings ?? string.Empty;
+                Config.ReadablePluginSettings = (current.TrimEnd() + "\n" + pid.ToString("N")).Trim();
+                Plugin.Instance!.SaveConfiguration();
+            }
+
+            _audit.Add(Actor, token.Id, "allow-plugin-settings", p.Title, "info", From);
+            return Ok(done);
+        }
+
         if (p.Kind == ProposalKind.Scope)
         {
             var hours = body?.Hours ?? p.Hours;

@@ -55,6 +55,18 @@ public class AgentApiController : ControllerBase
                 Until = t.HasScope(s.Key) ? t.Scopes[s.Key] : null,
             }),
             PendingProposals = _store.PendingCount(t.Id),
+            OpenThreads = _store.OpenThreadCount(t.Id),
+            PluginSettings = _reader.PluginAccess(t).Where(a => a.HasSettings).Select(a => new
+            {
+                Id = a.Id.ToString("D"),
+                a.Name,
+                Readable = a.SettingsReadable,
+                a.Code,
+                a.Reason,
+                a.AdminSetting,
+                ContactFieldsHidden = ChangePolicy.IsPersonalDataPlugin(a.Id),
+                CanPropose = !ChangePolicy.IsPersonalDataPlugin(a.Id) && a.Id != Guid.Parse(Plugin.PluginGuid),
+            }),
         };
     }
 
@@ -81,13 +93,14 @@ public class AgentApiController : ControllerBase
             "GET /AgentAccess/Api/Config/Server                  (config)",
             "GET /AgentAccess/Api/Config/Server/Keys             (config)",
             "GET /AgentAccess/Api/Config/Server/{key}            (config, e.g. encoding, network, branding)",
-            "GET /AgentAccess/Api/Config/Plugins/{pluginId}      (config)",
+            "GET /AgentAccess/Api/Config/Plugins/{pluginId}      (config) — pluginId may be 7b04564c-354b-4c2b-b0f6-e496908cb81a, 7b04564c354b4c2bb0f6e496908cb81a, {7B04564C-...} or the exact plugin name. GET /Me → PluginSettings shows which plugins are readable and why not.",
         },
         Propose = new[]
         {
             "POST /AgentAccess/Api/Proposals  { \"title\": \"...\", \"description\": \"what this runs\", \"reason\": \"why\", \"sensitiveInfo\": [\"...\"] or [], \"method\": \"POST\", \"path\": \"/ScheduledTasks/Running/{taskId}\", \"body\": { ... } }",
             "Several calls in one proposal: replace method/path/body with \"steps\": [ { \"description\": \"...\", \"method\": \"POST\", \"path\": \"...\", \"body\": { ... } }, ... ] (at most 10). They run in order and stop at the first failure.",
             "POST /AgentAccess/Api/ScopeRequests  { \"scope\": \"logs\", \"reason\": \"...\", \"hours\": 1 }",
+            "POST /AgentAccess/Api/ScopeRequests  { \"pluginId\": \"<id or name>\", \"reason\": \"...\" }  — asks the administrator to tick one plugin as readable (applies to every token with the config scope; takes effect at once, no restart or new token).",
             "GET /AgentAccess/Api/Proposals, GET /AgentAccess/Api/Proposals/{id}, DELETE /AgentAccess/Api/Proposals/{id} (cancel while pending)",
             "Threads group one piece of work: POST /AgentAccess/Api/Threads { \"title\": \"...\", \"goal\": \"...\" }; then pass \"threadId\" in proposals and scope requests; POST /Threads/{id}/Updates { \"text\": \"...\" } to keep the administrator informed (their replies show in GET /Threads/{id}); POST /Threads/{id}/Close { \"text\": \"summary\" } when done. A scope granted for a thread ends when the thread closes.",
         },
@@ -97,6 +110,7 @@ public class AgentApiController : ControllerBase
             "To change settings, send the whole settings object you read from Config, with your edits. Hidden values read as __REDACTED:kind, notes__ (for example __REDACTED:email, valid__ or __REDACTED:secret, set, 35 chars, SPACES at start or end__): they describe the value without showing it, and are not the real value. Sending any __REDACTED...__ value back keeps the value on the server as it is.",
             "Sign-in, passwords, API keys, first-run setup, backups, Agent Access itself and plugins that keep email addresses (Account Requests, Password Reset) can never be proposed.",
             "Plugin settings can be read only for plugins the administrator allowed. For plugins that keep email addresses, every address, user name and sender/recipient field is blanked too. Email addresses are blanked out everywhere.",
+            "Every refusal is JSON: { code, error, adminSetting?, received?, next? }. code is stable (missing_token, invalid_token, token_paused, token_revoked, token_expired, access_paused, address_not_allowed, rate_limited, locked_out, scope_missing, read_only_token, too_large, plugin_not_found, plugin_settings_not_ticked, plugin_settings_this_plugin, plugin_has_no_settings, plugin_settings_unavailable, proposal_blocked, code_changes_disabled, destructive_changes_disabled, invalid_request, not_found, conflict, too_many); adminSetting names the exact place the administrator changes it; received shows what the plugin understood from your request.",
             "Every proposal needs, in plain words: a title; a description of what it runs; the reason it is needed; and sensitiveInfo, listing any sensitive information it needs or touches (user accounts, hidden settings, file paths, logs, personal data), or [] if none. That is what the administrator reads before approving.",
         },
         Scopes = Scopes.All.Select(s => new { s.Key, s.Label, s.Description, s.Sensitive }),
@@ -128,7 +142,7 @@ public class AgentApiController : ControllerBase
         }
         catch (ArgumentException ex)
         {
-            return BadRequest(new { error = ex.Message });
+            return BadRequest(AgentError.Make("invalid_request", ex.Message));
         }
     }
 
@@ -141,7 +155,7 @@ public class AgentApiController : ControllerBase
     public async Task<IActionResult> Log([FromRoute] string name, [FromQuery] int tail = 500, [FromQuery] string? contains = null, CancellationToken ct = default)
     {
         var r = await _reader.ReadLog(Token, name, tail, contains, ct).ConfigureAwait(false);
-        return r is null ? NotFound(new { error = "No log file with that name. GET /AgentAccess/Api/Logs lists them." }) : Ok(r);
+        return r is null ? NotFound(AgentError.Make("not_found", "No log file with that name. GET /AgentAccess/Api/Logs lists them.")) : Ok(r);
     }
 
     [HttpGet("Activity")]
@@ -170,20 +184,39 @@ public class AgentApiController : ControllerBase
     public IActionResult ServerConfigSection([FromRoute] string key)
     {
         var node = _reader.ServerConfig(Token, key);
-        return node is null ? NotFound(new { error = "No settings section with that name. GET /AgentAccess/Api/Config/Server/Keys lists them." }) : Json(node);
+        return node is null ? NotFound(AgentError.Make("not_found", "No settings section with that name. GET /AgentAccess/Api/Config/Server/Keys lists them.")) : Json(node);
     }
 
     [HttpGet("Config/Plugins/{id}")]
     [AgentScope(Scopes.Config)]
-    public IActionResult PluginConfig([FromRoute] Guid id)
+    public IActionResult PluginConfig([FromRoute] string id)
     {
-        if (!ServerReader.PluginSettingsReadable(id))
+        // Accepts the id with or without dashes or braces, in any case, or the plugin's exact name.
+        var match = _reader.FindPlugin(id);
+        if (match is null)
         {
-            return StatusCode(403, new { error = "The administrator hasn't allowed reading this plugin's settings (Agent Access → Settings)." });
+            return NotFound(AgentError.Make(
+                "plugin_not_found",
+                "No installed plugin has that id or name.",
+                received: new { raw = id, parsedId = Guid.TryParse(id.Trim().Trim('{', '}'), out var g) ? g.ToString("D") : null },
+                next: "GET /AgentAccess/Api/Plugins lists every plugin with its id, and /Me lists the ones whose settings this token can read."));
         }
 
-        var node = _reader.PluginConfig(Token, id);
-        return node is null ? NotFound(new { error = "No plugin with settings has that id." }) : Json(node);
+        var access = _reader.PluginAccess(Token).First(a => a.Id == match.Value.Id);
+        if (!access.SettingsReadable)
+        {
+            return StatusCode(403, AgentError.Make(
+                access.Code,
+                access.Reason,
+                access.AdminSetting,
+                new { raw = id, matchedId = match.Value.Id.ToString("D"), matchedName = match.Value.Name },
+                extra: new Dictionary<string, object?> { ["readablePlugins"] = _reader.PluginAccess(Token).Where(a => a.SettingsReadable).Select(a => new { id = a.Id.ToString("D"), name = a.Name }) }));
+        }
+
+        var node = _reader.PluginConfig(Token, match.Value.Id);
+        return node is null
+            ? NotFound(AgentError.Make("plugin_settings_unavailable", "That plugin isn't loaded, so its settings can't be read.", received: new { matchedId = match.Value.Id.ToString("D"), matchedName = match.Value.Name }))
+            : Json(node);
     }
 
     // ---------------- Proposals ----------------
@@ -197,7 +230,7 @@ public class AgentApiController : ControllerBase
     public IActionResult MyProposal([FromRoute] Guid id)
     {
         var p = _store.Proposal(id);
-        return p is null || p.TokenId != Token.Id ? NotFound(new { error = "No such proposal." }) : Ok(ForAgent(p));
+        return p is null || p.TokenId != Token.Id ? NotFound(AgentError.Make("not_found", "No such proposal.")) : Ok(ForAgent(p));
     }
 
     [HttpDelete("Proposals/{id}")]
@@ -207,7 +240,7 @@ public class AgentApiController : ControllerBase
         var p = _store.Proposal(id);
         if (p is null || p.TokenId != Token.Id)
         {
-            return NotFound(new { error = "No such proposal." });
+            return NotFound(AgentError.Make("not_found", "No such proposal."));
         }
 
         var done = _store.Transition(id, ProposalStatus.Pending, x =>
@@ -215,7 +248,7 @@ public class AgentApiController : ControllerBase
             x.Status = ProposalStatus.Cancelled;
             x.DecidedUtc = DateTime.UtcNow;
         });
-        return done is null ? Conflict(new { error = "Only a pending proposal can be cancelled." }) : Ok(ForAgent(done));
+        return done is null ? Conflict(AgentError.Make("conflict", "Only a pending proposal can be cancelled.")) : Ok(ForAgent(done));
     }
 
     [HttpPost("Proposals")]
@@ -228,17 +261,17 @@ public class AgentApiController : ControllerBase
 
         if (string.IsNullOrWhiteSpace(body.Title))
         {
-            return BadRequest(new { error = "Give the proposal a title: one line saying what it changes." });
+            return BadRequest(AgentError.Make("invalid_request", "Give the proposal a title: one line saying what it changes."));
         }
 
         if (Clip(body.Description, 4000).Length < 20)
         {
-            return BadRequest(new { error = "Give a description: in plain words, what this runs and what it will change (at least a sentence)." });
+            return BadRequest(AgentError.Make("invalid_request", "Give a description: in plain words, what this runs and what it will change (at least a sentence)."));
         }
 
         if (Clip(body.Reason, 4000).Length < 20)
         {
-            return BadRequest(new { error = "Give a reason: why this is needed, what problem it fixes or what task it is part of (at least a sentence)." });
+            return BadRequest(AgentError.Make("invalid_request", "Give a reason: why this is needed, what problem it fixes or what task it is part of (at least a sentence)."));
         }
 
         var (thread, threadError) = OpenThread(t, body.ThreadId);
@@ -249,7 +282,7 @@ public class AgentApiController : ControllerBase
 
         if (body.SensitiveInfo is null)
         {
-            return BadRequest(new { error = "List the sensitive information this needs or touches in sensitiveInfo (user accounts, hidden settings, file paths, logs, personal data...), or send [] if there is none. The administrator sees it on the card." });
+            return BadRequest(AgentError.Make("invalid_request", "List the sensitive information this needs or touches in sensitiveInfo (user accounts, hidden settings, file paths, logs, personal data...), or send [] if there is none. The administrator sees it on the card."));
         }
 
         var asked = body.Steps is { Count: > 0 }
@@ -257,7 +290,7 @@ public class AgentApiController : ControllerBase
             : new List<StepBody> { new() { Description = body.Description, Method = body.Method, Path = body.Path, Body = body.Body } };
         if (asked.Count > 10)
         {
-            return BadRequest(new { error = "At most 10 steps in one proposal." });
+            return BadRequest(AgentError.Make("invalid_request", "At most 10 steps in one proposal."));
         }
 
         var steps = new List<ProposalStep>();
@@ -271,26 +304,34 @@ public class AgentApiController : ControllerBase
             var json = a.Body is { ValueKind: not JsonValueKind.Undefined and not JsonValueKind.Null } b ? b.GetRawText() : string.Empty;
             if (asked.Count > 1 && string.IsNullOrWhiteSpace(a.Description))
             {
-                return BadRequest(new { error = $"{label}give each step a description of what it does." });
+                return BadRequest(AgentError.Make("invalid_request", $"{label}give each step a description of what it does."));
             }
 
             var refusal = ChangePolicy.Refuse(method, path, json, config.ExtraBlockedPaths);
+            var refusalCode = "proposal_blocked";
+            string? refusalSetting = refusal is not null && refusal.Contains("Changes under", StringComparison.Ordinal)
+                ? AgentError.SettingsPage + " → Settings → Also never allow proposals to these API paths (built-in blocks can't be removed)"
+                : null;
             var codeRisk = refusal is null ? _reader.CodeRisk(method, path, json) : null;
             if (refusal is null && codeRisk is not null && !config.AllowCodeChanges)
             {
                 refusal = codeRisk + " Proposals like this are turned off (Agent Access → Settings).";
+                refusalCode = "code_changes_disabled";
+                refusalSetting = AgentError.SettingsPage + " → Settings → Allow proposals that install plugins, add plugin repositories, change scripts, CSS or HTML…";
             }
 
             var harm = refusal is null ? ChangePolicy.Destructive(method, path, json) : null;
             if (refusal is null && harm is not null && !config.AllowDestructiveChanges)
             {
                 refusal = harm + " Destructive proposals are turned off (Agent Access → Settings).";
+                refusalCode = "destructive_changes_disabled";
+                refusalSetting = AgentError.SettingsPage + " → Settings → Allow proposals that delete things…";
             }
 
             if (refusal is not null)
             {
                 _audit.Add(t.Name, t.Id, "propose", $"{method} {path}: refused ({refusal})", "denied", from);
-                return BadRequest(new { error = label + refusal });
+                return BadRequest(AgentError.Make(refusalCode, label + refusal, refusalSetting, new { step = i + 1, method, path }));
             }
 
             if (codeRisk is not null)
@@ -323,7 +364,7 @@ public class AgentApiController : ControllerBase
 
         if (_store.PendingCount(t.Id) >= Math.Max(1, config.MaxPendingPerToken))
         {
-            return StatusCode(429, new { error = "Too many proposals are waiting. Wait for the administrator, or cancel some." });
+            return StatusCode(429, AgentError.Make("too_many", "Too many proposals are waiting. Wait for the administrator, or cancel some."));
         }
 
         if (new[] { body.Title, body.Description, body.Reason }.Concat(body.SensitiveInfo).Concat(asked.Select(x => x.Description)).Any(Text.HadHidden))
@@ -374,7 +415,7 @@ public class AgentApiController : ControllerBase
     public IActionResult MyThread([FromRoute] Guid id)
     {
         var x = _store.Thread(id);
-        return x is null || x.TokenId != Token.Id ? NotFound(new { error = "No such thread." }) : Ok(ThreadForAgent(x, true));
+        return x is null || x.TokenId != Token.Id ? NotFound(AgentError.Make("not_found", "No such thread.")) : Ok(ThreadForAgent(x, true));
     }
 
     [HttpPost("Threads")]
@@ -386,17 +427,17 @@ public class AgentApiController : ControllerBase
         var goal = Clip(body.Goal, 4000);
         if (title.Length < 3)
         {
-            return BadRequest(new { error = "Give the thread a short title, such as \"Fix slow HEVC transcoding\"." });
+            return BadRequest(AgentError.Make("invalid_request", "Give the thread a short title, such as \"Fix slow HEVC transcoding\"."));
         }
 
         if (goal.Length < 20)
         {
-            return BadRequest(new { error = "Give the goal: what this piece of work is for, in at least a sentence." });
+            return BadRequest(AgentError.Make("invalid_request", "Give the goal: what this piece of work is for, in at least a sentence."));
         }
 
         if (_store.OpenThreadCount(t.Id) >= 20)
         {
-            return StatusCode(429, new { error = "20 threads are already open. Close finished ones first." });
+            return StatusCode(429, AgentError.Make("too_many", "20 threads are already open. Close finished ones first."));
         }
 
         var thread = new AgentThread { TokenId = t.Id, TokenName = t.Name, Title = title, Goal = goal };
@@ -413,24 +454,24 @@ public class AgentApiController : ControllerBase
         var text = Clip(body.Text, 4000);
         if (text.Length == 0)
         {
-            return BadRequest(new { error = "Write the update in text." });
+            return BadRequest(AgentError.Make("invalid_request", "Write the update in text."));
         }
 
         var x = _store.Thread(id);
         if (x is null || x.TokenId != t.Id)
         {
-            return NotFound(new { error = "No such thread." });
+            return NotFound(AgentError.Make("not_found", "No such thread."));
         }
 
         if (x.Status != ThreadStatus.Open)
         {
-            return Conflict(new { error = "This thread is closed. Start a new one." });
+            return Conflict(AgentError.Make("conflict", "This thread is closed. Start a new one."));
         }
 
         // Keeps a flood of updates from burying the administrator's view.
         if (x.Updates.Count(u => u.From == "agent" && u.Utc > DateTime.UtcNow.AddHours(-1)) >= 30)
         {
-            return StatusCode(429, new { error = "At most 30 updates an hour per thread." });
+            return StatusCode(429, AgentError.Make("too_many", "At most 30 updates an hour per thread."));
         }
 
         var updated = _store.UpdateThread(id, y =>
@@ -449,13 +490,13 @@ public class AgentApiController : ControllerBase
         var x = _store.Thread(id);
         if (x is null || x.TokenId != t.Id)
         {
-            return NotFound(new { error = "No such thread." });
+            return NotFound(AgentError.Make("not_found", "No such thread."));
         }
 
         var removed = _store.CloseThread(id, "agent", Clip(body?.Text, 4000));
         if (removed is null)
         {
-            return Conflict(new { error = "This thread is already closed." });
+            return Conflict(AgentError.Make("conflict", "This thread is already closed."));
         }
 
         _audit.Add(t.Name, t.Id, "close-thread", x.Title + (removed.Count > 0 ? "; ended scopes " + string.Join(", ", removed) : string.Empty), "info", AgentAuthFilter.ClientAddress(HttpContext));
@@ -472,10 +513,10 @@ public class AgentApiController : ControllerBase
         var x = _store.Thread(id.Value);
         if (x is null || x.TokenId != t.Id)
         {
-            return (null, NotFound(new { error = "No such thread." }));
+            return (null, NotFound(AgentError.Make("not_found", "No such thread.")));
         }
 
-        return x.Status == ThreadStatus.Open ? (x, null) : (null, Conflict(new { error = "That thread is closed. Start a new one." }));
+        return x.Status == ThreadStatus.Open ? (x, null) : (null, Conflict(AgentError.Make("conflict", "That thread is closed. Start a new one.")));
     }
 
     private object ThreadForAgent(AgentThread x, bool full) => new
@@ -498,20 +539,25 @@ public class AgentApiController : ControllerBase
     {
         var t = Token;
         var config = Plugin.Instance!.Configuration;
+        if (!string.IsNullOrWhiteSpace(body.PluginId) || string.Equals(body.Scope, "plugin-settings", StringComparison.OrdinalIgnoreCase))
+        {
+            return AskForPluginSettings(t, body);
+        }
+
         var scope = Scopes.Find(body.Scope ?? string.Empty);
         if (scope is null)
         {
-            return BadRequest(new { error = "Unknown scope. GET /AgentAccess/Api/Help lists them." });
+            return BadRequest(AgentError.Make("unknown_scope", "Unknown scope.", received: new { scope = body.Scope }, next: "Use one of: " + string.Join(", ", Scopes.All.Select(x => x.Key)) + ". To read one plugin's settings, send pluginId instead of scope."));
         }
 
         if (t.HasScope(scope.Key))
         {
-            return BadRequest(new { error = "This token already has that scope." });
+            return BadRequest(AgentError.Make("invalid_request", "This token already has that scope."));
         }
 
         if (Clip(body.Reason, 4000).Length < 20)
         {
-            return BadRequest(new { error = "Give a reason: what you need to read and why, in at least a sentence. The administrator sees it on the card." });
+            return BadRequest(AgentError.Make("invalid_request", "Give a reason: what you need to read and why, in at least a sentence. The administrator sees it on the card."));
         }
 
         var (thread, threadError) = OpenThread(t, body.ThreadId);
@@ -522,12 +568,12 @@ public class AgentApiController : ControllerBase
 
         if (_store.Proposals(t.Id).Any(p => p.Kind == ProposalKind.Scope && p.Status == ProposalStatus.Pending && p.Scope == scope.Key))
         {
-            return Conflict(new { error = "That scope has already been asked for and is waiting." });
+            return Conflict(AgentError.Make("conflict", "That scope has already been asked for and is waiting."));
         }
 
         if (_store.PendingCount(t.Id) >= Math.Max(1, config.MaxPendingPerToken))
         {
-            return StatusCode(429, new { error = "Too many requests are waiting. Wait for the administrator, or cancel some." });
+            return StatusCode(429, AgentError.Make("too_many", "Too many requests are waiting. Wait for the administrator, or cancel some."));
         }
 
         var p = new Proposal
@@ -544,6 +590,70 @@ public class AgentApiController : ControllerBase
         };
         _store.AddProposal(p);
         _audit.Add(t.Name, t.Id, "ask-scope", $"{scope.Key} for {(p.Hours == 0 ? "the token's lifetime" : p.Hours + " h")}", "info", AgentAuthFilter.ClientAddress(HttpContext));
+        return Ok(ForAgent(p));
+    }
+
+    /// <summary>Anything under AgentAccess/Api that isn't an endpoint.</summary>
+    [AcceptVerbs("GET", "POST", "PUT", "DELETE", "PATCH", Route = "{*rest}", Order = int.MaxValue)]
+    [AgentScope]
+    public IActionResult Unknown([FromRoute] string? rest) =>
+        NotFound(AgentError.Make(
+            "unknown_endpoint",
+            "There's no such endpoint.",
+            received: new { method = Request.Method, path = "/AgentAccess/Api/" + rest },
+            next: "GET /AgentAccess/Api/Help lists every endpoint, the scope it needs and the id formats it accepts."));
+
+    /// <summary>Asks the administrator to tick one plugin as readable (it applies to every token with the Settings scope).</summary>
+    private IActionResult AskForPluginSettings(AgentToken t, ScopeRequestBody body)
+    {
+        var config = Plugin.Instance!.Configuration;
+        var match = _reader.FindPlugin(body.PluginId ?? string.Empty);
+        if (match is null)
+        {
+            return NotFound(AgentError.Make("plugin_not_found", "No installed plugin has that id or name.", received: new { raw = body.PluginId }, next: "Send pluginId from GET /AgentAccess/Api/Me → PluginSettings."));
+        }
+
+        var access = _reader.PluginAccess(t).First(a => a.Id == match.Value.Id);
+        if (access.Code is "plugin_settings_this_plugin" or "plugin_has_no_settings" or "readable")
+        {
+            return BadRequest(AgentError.Make(access.Code, access.Code == "readable" ? "That plugin's settings are already readable." : access.Reason, received: new { matchedId = match.Value.Id.ToString("D"), matchedName = match.Value.Name }));
+        }
+
+        if (Clip(body.Reason, 4000).Length < 20)
+        {
+            return BadRequest(AgentError.Make("invalid_request", "Give a reason: why you need this plugin's settings, in at least a sentence. The administrator sees it on the card."));
+        }
+
+        var (thread, threadError) = OpenThread(t, body.ThreadId);
+        if (threadError is not null)
+        {
+            return threadError;
+        }
+
+        var key = "plugin-settings:" + match.Value.Id.ToString("N");
+        if (_store.Proposals(t.Id).Any(p => p.Kind == ProposalKind.Scope && p.Status == ProposalStatus.Pending && p.Scope == key))
+        {
+            return Conflict(AgentError.Make("conflict", "That has already been asked for and is waiting."));
+        }
+
+        if (_store.PendingCount(t.Id) >= Math.Max(1, config.MaxPendingPerToken))
+        {
+            return StatusCode(429, AgentError.Make("too_many", "Too many requests are waiting. Wait for the administrator, or cancel some."));
+        }
+
+        var p = new Proposal
+        {
+            Kind = ProposalKind.Scope,
+            ThreadId = thread?.Id,
+            TokenId = t.Id,
+            TokenName = t.Name,
+            Scope = key,
+            Title = "Allow reading settings: " + match.Value.Name,
+            Reason = Clip(body.Reason, 4000),
+            ExpiresUtc = DateTime.UtcNow.AddHours(Math.Clamp(config.ProposalExpiryHours, 1, 24 * 30)),
+        };
+        _store.AddProposal(p);
+        _audit.Add(t.Name, t.Id, "ask-plugin-settings", match.Value.Name, "info", AgentAuthFilter.ClientAddress(HttpContext));
         return Ok(ForAgent(p));
     }
 
@@ -578,7 +688,6 @@ public class AgentApiController : ControllerBase
 
     public class ProposalBody
     {
-        [Required]
         public string? Title { get; set; }
 
         public string? Reason { get; set; }
@@ -623,13 +732,15 @@ public class AgentApiController : ControllerBase
 
     public class ScopeRequestBody
     {
-        [Required]
         public string? Scope { get; set; }
 
         public string? Reason { get; set; }
 
         /// <summary>How long, in hours. 0 = until the token expires. Default 1.</summary>
         public int? Hours { get; set; }
+
+        /// <summary>Instead of a scope: ask for one plugin's settings to be readable (id in any format, or its name).</summary>
+        public string? PluginId { get; set; }
 
         /// <summary>Ask for it for one thread only: it ends when the thread is closed.</summary>
         public Guid? ThreadId { get; set; }
