@@ -421,11 +421,39 @@ public partial class Redactor
     {
         foreach (var (path, label) in ServerPaths())
         {
-            s = s.Replace(path, label, StringComparison.Ordinal);
+            s = ReplaceFolder(s, path, label);
         }
 
         return s;
     }
+
+    /// <summary>Replaces a folder only where it stands as a whole path: not in the middle of a word or URL (kylerobi/jellyfin-plugin-repo), nor as the start of a longer name.</summary>
+    private static string ReplaceFolder(string s, string path, string label)
+    {
+        var sb = new System.Text.StringBuilder(s.Length);
+        var pos = 0;
+        while (true)
+        {
+            var i = s.IndexOf(path, pos, StringComparison.Ordinal);
+            if (i < 0)
+            {
+                break;
+            }
+
+            var end = i + path.Length;
+            var startsWithSep = path[0] == '/' || path[0] == '\\';
+            var okBefore = i == 0 || !IsNameChar(s[i - 1]) && !(startsWithSep && s[i - 1] == ':');
+            var okAfter = end >= s.Length || !IsNameChar(s[end]);
+            sb.Append(s, pos, i - pos);
+            sb.Append(okBefore && okAfter ? label : path);
+            pos = end;
+        }
+
+        sb.Append(s, pos, s.Length - pos);
+        return sb.ToString();
+    }
+
+    private static bool IsNameChar(char c) => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '-' or '~' or '%';
 
     private List<(string Path, string Label)> ServerPaths()
     {
