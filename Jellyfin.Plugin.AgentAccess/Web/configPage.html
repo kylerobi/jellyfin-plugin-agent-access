@@ -396,7 +396,7 @@
                 if (pick(p, 'Reason')) { html += section('Why', pick(p, 'Reason')); }
                 var isPluginAsk = isScope && /^plugin-settings:/.test(pick(p, 'Scope') || '');
                 if (isPluginAsk) {
-                    html += '<div class="aa-cautionbox">Lets every token with the Settings scope read this plugin\'s settings. Passwords, keys and addresses stay hidden. You can untick it later on the Settings tab.</div>';
+                    html += '<div class="aa-cautionbox">Lets every token with the Settings scope read this plugin\'s settings. Passwords, keys and addresses stay hidden. You can untick it later on the Plugin settings tab.</div>';
                 } else if (isScope) {
                     var s = state.scopes.filter(function (x) { return pick(x, 'Key') === pick(p, 'Scope'); })[0];
                     html += '<div class="aa-cautionbox">' + esc(s ? pick(s, 'Description') : pick(p, 'Scope')) + '</div>';

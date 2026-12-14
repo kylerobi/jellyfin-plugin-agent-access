@@ -158,8 +158,13 @@ public partial class Redactor
         s = AuthHeader().Replace(s, m => m.Groups[1].Value + "[redacted]");
         s = KeyValueSecret().Replace(s, m => m.Groups[1].Value + "[redacted]");
         s = Email().Replace(s, "[redacted-email]");
-        s = IPv4().Replace(s, m => IsHarmlessIp(m.Value) ? m.Value : "[redacted-ip]");
+        s = IPv4().Replace(s, m => IsHarmlessIp(m.Value) || LooksLikeVersion(s, m) ? m.Value : "[redacted-ip]");
         s = IPv6().Replace(s, m => LooksLikeIPv6(m.Value) ? "[redacted-ip]" : m.Value);
+
+        if (!token.HasScope(Scopes.Paths))
+        {
+            s = HideServerPaths(s);
+        }
 
         if (!token.HasScope(Scopes.Usernames))
         {
@@ -306,6 +311,73 @@ public partial class Redactor
 
     private static bool IsHarmlessIp(string ip) =>
         ip is "127.0.0.1" or "0.0.0.0" or "255.255.255.255" or "255.255.255.0" || ip.StartsWith("127.", StringComparison.Ordinal);
+
+    /// <summary>Version numbers such as 10.11.0.0 match the IPv4 pattern; keep them when the text says it's a version.</summary>
+    private static bool LooksLikeVersion(string text, Match m)
+    {
+        if (m.Value.StartsWith("0.", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var before = text.Substring(Math.Max(0, m.Index - 12), Math.Min(12, m.Index));
+        return VersionBefore().IsMatch(before);
+    }
+
+    /// <summary>Replaces the server's own folders (data, config, cache, logs, program, web, libraries) with labels.</summary>
+    private string HideServerPaths(string s)
+    {
+        foreach (var (path, label) in ServerPaths())
+        {
+            s = s.Replace(path, label, StringComparison.Ordinal);
+        }
+
+        return s;
+    }
+
+    private List<(string Path, string Label)> ServerPaths()
+    {
+        var list = new List<(string, string)>();
+        try
+        {
+            if (_services.GetService(typeof(MediaBrowser.Common.Configuration.IApplicationPaths)) is MediaBrowser.Common.Configuration.IApplicationPaths ap)
+            {
+                list.Add((ap.LogDirectoryPath, "[log-folder]"));
+                list.Add((ap.CachePath, "[cache-folder]"));
+                list.Add((ap.PluginsPath, "[plugins-folder]"));
+                list.Add((ap.ConfigurationDirectoryPath, "[config-folder]"));
+                list.Add((ap.DataPath, "[data-folder]"));
+                list.Add((ap.WebPath, "[web-folder]"));
+                list.Add((ap.ProgramDataPath, "[program-data-folder]"));
+                list.Add((ap.ProgramSystemPath, "[program-folder]"));
+            }
+
+            if (_services.GetService(typeof(ILibraryManager)) is ILibraryManager lm)
+            {
+                foreach (var f in lm.GetVirtualFolders())
+                {
+                    foreach (var loc in f.Locations ?? Array.Empty<string>())
+                    {
+                        list.Add((loc, "[library:" + f.Name + "]"));
+                    }
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Labels are a convenience; never fail a read because of them.
+        }
+
+        // Longest first, so a folder inside another is replaced before its parent.
+        return list.Where(x => !string.IsNullOrEmpty(x.Item1) && x.Item1.Length > 3)
+            .Select(x => (x.Item1.TrimEnd('/', '\\'), x.Item2))
+            .Distinct()
+            .OrderByDescending(x => x.Item1.Length)
+            .ToList();
+    }
+
+    [GeneratedRegex(@"(?i)(version[\s=:""']*v?|_v?|\bv)$")]
+    private static partial Regex VersionBefore();
 
     private static bool LooksLikeIPv6(string s) =>
         s.Contains("::", StringComparison.Ordinal) ? s.Length > 3 : s.Count(c => c == ':') >= 4 && s.Any(char.IsAsciiLetter);
