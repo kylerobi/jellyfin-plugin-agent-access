@@ -1,0 +1,11 @@
+[
+  {
+    "guid": "7b04564c-354b-4c2b-b0f6-e496908cb81a",
+    "name": "Agent Access",
+    "description": "Gives AI assistants and scripts their own revocable, low-power API token. Each token reads only what you allow (basic server, plugin, task and library info by default; logs, activity, sessions, users, settings and paths only when you allow them, optionally for a limited time), with passwords, keys, emails and IP addresses always blanked out. A token can only propose changes: each one waits in the Dashboard with a before/after view and runs with your own sign-in when you approve it. Tokens expire, can be limited to IP addresses, are rate limited, and every request is in an audit log. One click pauses all access.",
+    "overview": "Safe, approval-based API access for AI assistants and scripts.",
+    "owner": "kylerobi",
+    "category": "General",
+    "versions": []
+  }
+]
