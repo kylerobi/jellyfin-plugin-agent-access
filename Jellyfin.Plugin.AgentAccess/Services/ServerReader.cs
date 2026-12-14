@@ -406,10 +406,10 @@ public class ServerReader
         return value is null ? null : _redact.Settings(JsonSerializer.SerializeToNode(value, value.GetType(), SettingsJson), t);
     }
 
-    /// <summary>Only plugins the administrator ticked in Settings, and never the ones that keep email addresses.</summary>
+    /// <summary>Only plugins the administrator ticked in Settings (never this one).</summary>
     public static bool PluginSettingsReadable(Guid id)
     {
-        if (ChangePolicy.IsPersonalDataPlugin(id) || id == Guid.Parse(Plugin.PluginGuid))
+        if (id == Guid.Parse(Plugin.PluginGuid))
         {
             return false;
         }
@@ -433,7 +433,15 @@ public class ServerReader
         }
 
         var cfg = hasConfig.Configuration;
-        return _redact.Settings(JsonSerializer.SerializeToNode(cfg, cfg.GetType(), SettingsJson), t);
+        var node = JsonSerializer.SerializeToNode(cfg, cfg.GetType(), SettingsJson);
+        // Plugins that keep people's email addresses: first hide every field that names a person or an address
+        // (described from the real value, so a mistyped address still shows as INVALID), then the usual rules.
+        if (ChangePolicy.IsPersonalDataPlugin(id))
+        {
+            node = Redactor.HideContactFields(node);
+        }
+
+        return _redact.Settings(node, t);
     }
 
     private static string? Truncate(string? s, int max) => s is null || s.Length <= max ? s : s[..max] + "…";

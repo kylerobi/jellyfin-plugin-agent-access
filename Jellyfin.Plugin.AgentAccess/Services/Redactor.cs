@@ -12,8 +12,59 @@ namespace Jellyfin.Plugin.AgentAccess.Services;
 /// </summary>
 public partial class Redactor
 {
-    /// <summary>Stands in for a whole setting value. A proposed change that sends it back keeps the current value.</summary>
+    /// <summary>
+    /// Stands in for a whole setting value. Hidden values read as <c>__REDACTED:what__</c>, which says what kind of value
+    /// was hidden and whether it looks well formed (for example <c>__REDACTED:email,valid__</c>), never the value itself.
+    /// A proposed change that sends any marker back keeps the current value.
+    /// </summary>
     public const string Marker = "__REDACTED__";
+
+    /// <summary>True for <see cref="Marker"/> and every described marker.</summary>
+    public static bool IsMarker(string? s) => s is not null && MarkerShape().IsMatch(s);
+
+    /// <summary>A marker that describes the hidden value without giving any of it away.</summary>
+    public static string Describe(string value, string? key, string kind)
+    {
+        var notes = new List<string> { kind };
+        var v = value.Trim();
+        switch (kind)
+        {
+            case "email":
+                var parts = v.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                var bad = parts.Count(x => !StrictEmail().IsMatch(x));
+                if (parts.Length > 1) { notes.Add(parts.Length + " addresses"); }
+                notes.Add(bad == 0 ? "valid" : parts.Length > 1 ? bad + " INVALID" : "INVALID");
+                break;
+            case "ip":
+                notes.Add(IPv4Cidr().IsMatch(v) ? "valid" : "INVALID");
+                break;
+            case "secret":
+                notes.Add("set");
+                if (key is null || !Regex.IsMatch(key, "(?i)pass")) { notes.Add(v.Length + " chars"); }
+                break;
+            default:
+                notes.Add("set");
+                break;
+        }
+
+        if (v.Length != value.Length) { notes.Add("SPACES at start or end"); }
+        return "__REDACTED:" + string.Join(", ", notes) + "__";
+    }
+
+    private static string KindFor(string value, string? key)
+    {
+        if (key is not null && Regex.IsMatch(key, "(?i)domain"))
+        {
+            return "domains";
+        }
+
+        if (value.Contains('@', StringComparison.Ordinal) || value.Contains("%40", StringComparison.OrdinalIgnoreCase) || (key is not null && Regex.IsMatch(key, "(?i)e-?mail|recipient|sender|^from|^to$|^to[A-Z]|reply|^cc|bcc")))
+        {
+            return "email";
+        }
+
+        return key is not null && Regex.IsMatch(key, "(?i)user|login|name") ? "name" : "text";
+    }
 
     private readonly IUserManager _users;
 
@@ -60,7 +111,7 @@ public partial class Redactor
     }
 
     /// <summary>
-    /// Blanks secret-looking settings (by name) with <see cref="Marker"/>, and whole values that are an email or IP address.
+    /// Replaces secret-looking settings (by name), and whole values that are an email or IP address, with a described marker.
     /// Other text gets <see cref="Text"/>. Paths are hidden without the paths scope.
     /// </summary>
     public JsonNode? Settings(JsonNode? node, AgentToken token, string? key = null)
@@ -82,33 +133,67 @@ public partial class Redactor
 
                 return arr;
             case JsonValue v when v.TryGetValue<string>(out var str):
-                if (string.IsNullOrEmpty(str))
+                if (string.IsNullOrEmpty(str) || IsMarker(str))
                 {
                     return v;
                 }
 
                 if (key is not null && SecretName().IsMatch(key))
                 {
-                    return JsonValue.Create(Marker);
+                    return JsonValue.Create(Describe(str, key, "secret"));
                 }
 
                 if (Email().IsMatch(str) && Email().Match(str).Length == str.Trim().Length)
                 {
-                    return JsonValue.Create(Marker);
+                    return JsonValue.Create(Describe(str, key, "email"));
                 }
 
                 if (IPv4Cidr().IsMatch(str.Trim()) && !IsHarmlessIp(str.Trim().Split('/')[0]))
                 {
-                    return JsonValue.Create(Marker);
+                    return JsonValue.Create(Describe(str, key, "ip"));
                 }
 
                 if (!token.HasScope(Scopes.Paths) && key is not null && PathName().IsMatch(key) && LooksLikePath(str))
                 {
-                    return JsonValue.Create(Marker);
+                    return JsonValue.Create(Describe(str, key, "path"));
                 }
 
                 var redacted = Text(str, token);
                 return redacted == str ? v : JsonValue.Create(redacted);
+            default:
+                return node;
+        }
+    }
+
+    /// <summary>
+    /// Stricter pass for plugins that keep people's email addresses: blanks any text containing "@" and any field whose
+    /// name is about a person or an address (email, sender, recipient, user name, login).
+    /// </summary>
+    public static JsonNode? HideContactFields(JsonNode? node, string? key = null)
+    {
+        switch (node)
+        {
+            case JsonObject obj:
+                foreach (var name in obj.Select(p => p.Key).ToList())
+                {
+                    obj[name] = HideContactFields(obj[name], name);
+                }
+
+                return obj;
+            case JsonArray arr:
+                for (var i = 0; i < arr.Count; i++)
+                {
+                    arr[i] = HideContactFields(arr[i]?.DeepClone(), key);
+                }
+
+                return arr;
+            case JsonValue v when v.TryGetValue<string>(out var str):
+                if (str.Length > 0 && !IsMarker(str) && (str.Contains('@', StringComparison.Ordinal) || str.Contains("%40", StringComparison.OrdinalIgnoreCase) || (key is not null && ContactName().IsMatch(key))))
+                {
+                    return JsonValue.Create(Describe(str, key, KindFor(str, key)));
+                }
+
+                return v;
             default:
                 return node;
         }
@@ -151,6 +236,15 @@ public partial class Redactor
 
     [GeneratedRegex(@"(?i)(password|passwd|secret|token|apikey|api_key|privatekey|private_key|credential|cookie|^key$|accesskey|webhook|certificatepassword)")]
     private static partial Regex SecretName();
+
+    [GeneratedRegex(@"(?i)(e-?mail|address|recipient|sender|^from|from(name|email|address)|^to$|^to[A-Z]|replyto|reply_to|^cc|bcc|user(name)?$|^login$|login(name|user|email)|domains?$|notify)")]
+    private static partial Regex ContactName();
+
+    [GeneratedRegex(@"^__REDACTED(:[^_]*)?__$")]
+    private static partial Regex MarkerShape();
+
+    [GeneratedRegex(@"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}$")]
+    private static partial Regex StrictEmail();
 
     [GeneratedRegex(@"(?i)(path|folder|directory|location)")]
     private static partial Regex PathName();

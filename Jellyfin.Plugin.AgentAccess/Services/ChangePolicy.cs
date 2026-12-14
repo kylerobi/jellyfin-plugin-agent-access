@@ -14,8 +14,9 @@ public static partial class ChangePolicy
     public static readonly string[] Methods = { "POST", "PUT", "DELETE", "PATCH" };
 
     /// <summary>
-    /// Plugins that keep people's email addresses or mail settings. Their settings can never be read, and nothing can be
-    /// proposed to their API, their settings, or to uninstall them, whatever a token's scopes or the Settings tab say.
+    /// Plugins that keep people's email addresses or mail settings. Nothing can be proposed to their API, their settings,
+    /// or to uninstall them, whatever a token's scopes or the Settings tab say. Their settings can be read only if ticked
+    /// in Settings, and then every address, user name and sender/recipient field is blanked (Redactor.HideContactFields).
     /// </summary>
     public static readonly IReadOnlyList<(Guid Id, string Name, string ApiPrefix)> PersonalDataPlugins = new[]
     {

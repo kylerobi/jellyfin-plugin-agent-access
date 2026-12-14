@@ -12,8 +12,10 @@ manage it without an administrator API key.
   a reason. The proposal waits on the plugin's Dashboard page, with a before/after view for settings, and runs only when you
   press **Approve and run**. It runs from your browser with your own sign-in, so the plugin never holds an administrator key.
 - **Email addresses stay private.** Email addresses are blanked out in everything a token reads, including logs and the
-  results of approved changes. Plugin settings are readable only for plugins you tick in **Settings**, and plugins that
-  keep people's email addresses (Account Requests, Password Reset) can never be read, changed or called by a token.
+  results of approved changes. Plugin settings are readable only for plugins you tick in **Settings**. For plugins that
+  keep people's email addresses (Account Requests, Password Reset), every address, user name and sender or recipient
+  field is hidden as well, their stored sign-ups and addresses are never reachable, and a token can never change or call
+  them.
 - **Some things can never be proposed:** sign-in, passwords, API keys, first-run setup, backups, the plugin itself, and
   plugins that keep email addresses.
   Risky calls (users, restarts, deletes, plugin installs, network settings) carry a warning.
@@ -106,7 +108,12 @@ A proposal is a Jellyfin API call:
 }
 ```
 
-To change settings, send the whole object read from `Config` with your edits. Values shown as `__REDACTED__` keep their
+Hidden setting values are never sent, not even partly. They read as a marker that says what kind of value was hidden
+and whether it looks right, so mistakes can still be spotted: `__REDACTED:email, valid__`, `__REDACTED:email, INVALID__`,
+`__REDACTED:secret, set, 35 chars, SPACES at start or end__`, `__REDACTED:ip, valid__`, `__REDACTED:name, set__`. Empty
+settings stay empty.
+
+To change settings, send the whole object read from `Config` with your edits. Any `__REDACTED...__` value keeps its
 current value when the change runs. The result of an approved call (status and the start of the response, redacted) is
 returned by `GET /Proposals/{id}`.
 

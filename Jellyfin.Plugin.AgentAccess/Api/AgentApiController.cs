@@ -88,9 +88,9 @@ public class AgentApiController : ControllerBase
         Rules = new[]
         {
             "A proposal is a Jellyfin API call (POST, PUT, DELETE or PATCH, path relative to the server root). It runs only after the administrator approves it, with their sign-in, and you can read its result afterwards.",
-            "To change settings, send the whole settings object you read from Config, with your edits. Values shown as " + Redactor.Marker + " are kept as they are on the server.",
+            "To change settings, send the whole settings object you read from Config, with your edits. Hidden values read as __REDACTED:kind, notes__ (for example __REDACTED:email, valid__ or __REDACTED:secret, set, 35 chars, SPACES at start or end__): they describe the value without showing it, and are not the real value. Sending any __REDACTED...__ value back keeps the value on the server as it is.",
             "Sign-in, passwords, API keys, first-run setup, backups, Agent Access itself and plugins that keep email addresses (Account Requests, Password Reset) can never be proposed.",
-            "Plugin settings can be read only for plugins the administrator allowed; plugins that keep email addresses never. Email addresses are blanked out everywhere.",
+            "Plugin settings can be read only for plugins the administrator allowed. For plugins that keep email addresses, every address, user name and sender/recipient field is blanked too. Email addresses are blanked out everywhere.",
             "Explain each proposal in plain words in title and reason: that's what the administrator reads.",
         },
         Scopes = Scopes.All.Select(s => new { s.Key, s.Label, s.Description, s.Sensitive }),
@@ -171,11 +171,6 @@ public class AgentApiController : ControllerBase
     [AgentScope(Scopes.Config)]
     public IActionResult PluginConfig([FromRoute] Guid id)
     {
-        if (ChangePolicy.IsPersonalDataPlugin(id))
-        {
-            return StatusCode(403, new { error = "This plugin keeps people's email addresses, so its settings can never be read." });
-        }
-
         if (!ServerReader.PluginSettingsReadable(id))
         {
             return StatusCode(403, new { error = "The administrator hasn't allowed reading this plugin's settings (Agent Access → Settings)." });

@@ -153,7 +153,7 @@
                     </div>
                     <div class="aa-field"><label>Plugins whose settings tokens may read</label>
                         <div id="SetPlugins" class="aa-scopes"></div>
-                        <div class="fieldDescription">Only for tokens with the Settings scope. Passwords, keys and email addresses are still blanked out. Plugins that keep people's email addresses can never be read or changed by a token.</div>
+                        <div class="fieldDescription">Only for tokens with the Settings scope. Passwords, keys and email addresses are still blanked out. For plugins that keep people's email addresses, every address, user name and sender or recipient field is hidden too, their stored sign-ups and addresses are never reachable, and tokens can never change them.</div>
                         <input type="hidden" id="SetReadable" data-key="ReadablePluginSettings" />
                     </div>
                     <div class="aa-field"><label for="SetBlocked">Also never allow proposals to these API paths</label><textarea id="SetBlocked" data-key="ExtraBlockedPaths" placeholder="/Library/VirtualFolders&#10;/System/Shutdown"></textarea><div class="fieldDescription">One per line, matched from the start of the path. Sign-in, passwords, API keys, first-run setup, backups and Agent Access itself are always blocked.</div></div>
@@ -269,14 +269,17 @@
                 return out;
             }
 
-            // Puts the server's current value back wherever the proposal sends the redaction marker.
+            // Hidden values read as __REDACTED__ or __REDACTED:what it was__.
+            function isMarker(v) { return typeof v === 'string' && /^__REDACTED(:[^_]*)?__$/.test(v); }
+
+            // Puts the server's current value back wherever the proposal sends a redaction marker.
             // Returns the list of paths it couldn't fill in.
             function restoreSecrets(proposed, current, path, missing) {
                 if (proposed === null || typeof proposed !== 'object') { return missing; }
                 Object.keys(proposed).forEach(function (k) {
                     var here = path + '.' + k;
                     var cur = current && typeof current === 'object' ? current[k] : undefined;
-                    if (proposed[k] === state.marker) {
+                    if (isMarker(proposed[k])) {
                         if (cur === undefined) { missing.push(here.slice(1)); } else { proposed[k] = cur; }
                     } else {
                         restoreSecrets(proposed[k], cur, here, missing);
@@ -311,7 +314,7 @@
                 var raw = pick(p, 'Body') || '';
                 if (!raw) { return { body: '', proposed: null }; }
                 var proposed = JSON.parse(raw);
-                if (raw.indexOf(state.marker) >= 0) {
+                if (raw.indexOf('__REDACTED') >= 0) {
                     var missing = restoreSecrets(proposed, current, '', []);
                     if (missing.length) { throw new Error('The proposal sends hidden values that couldn\'t be matched to current settings: ' + missing.join(', ')); }
                 }
@@ -328,7 +331,7 @@
                     var newV = k in b ? JSON.stringify(b[k]) : '(removed)';
                     return '<tr><td>' + esc(k) + '</td><td class="aa-old">' + esc(oldV) + '</td><td class="aa-new">' + esc(newV) + '</td></tr>';
                 });
-                var kept = Object.keys(hidden).filter(function (k) { return hidden[k] === state.marker; }).length;
+                var kept = Object.keys(hidden).filter(function (k) { return isMarker(hidden[k]); }).length;
                 var note = kept ? '<div class="aa-meta">' + kept + ' hidden value' + (kept === 1 ? '' : 's') + ' (passwords, keys and similar) stay as they are.</div>' : '';
                 if (!rows.length) { return '<div class="aa-meta">This doesn\'t change any current value.</div>' + note; }
                 return '<table class="aa-diff"><thead><tr><th>Setting</th><th>Now</th><th>After</th></tr></thead><tbody>' + rows.join('') + '</tbody></table>' + note;
@@ -649,10 +652,10 @@
                 var locked = personal.map(function (p) { return String(pick(p, 'Id')).replace(/-/g, '').toLowerCase(); });
                 $('SetPlugins').innerHTML = plugins.filter(function (p) { return p.Id.replace(/-/g, '').toLowerCase() !== pluginId.replace(/-/g, ''); }).map(function (p) {
                     var id = p.Id.replace(/-/g, '').toLowerCase();
-                    var isLocked = locked.indexOf(id) >= 0;
+                    var isPersonal = locked.indexOf(id) >= 0;
                     return '<label class="checkboxContainer" style="margin:0"><input is="emby-checkbox" type="checkbox" data-plugin="' + esc(id) + '"' +
-                        (isLocked ? ' disabled' : (allowed.indexOf(id) >= 0 ? ' checked' : '')) + ' /><span>' + esc(p.Name) +
-                        (isLocked ? ' <span class="aa-meta">(keeps email addresses: never)</span>' : '') + '</span></label>';
+                        (allowed.indexOf(id) >= 0 ? ' checked' : '') + ' /><span>' + esc(p.Name) +
+                        (isPersonal ? ' <span class="aa-meta">(addresses and user names always hidden; read only)</span>' : '') + '</span></label>';
                 }).join('');
             }
 
