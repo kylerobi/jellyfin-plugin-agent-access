@@ -16,7 +16,7 @@ manage it without an administrator API key.
   currently read). The proposal waits on the plugin's Dashboard page, with a before/after view for settings, and runs only when you
   press **Approve and run**. It runs from your browser with your own sign-in, so the plugin never holds an administrator key.
 - **Email addresses stay private.** Email addresses are blanked out in everything a token reads, including logs and the
-  results of approved changes. Plugin settings are readable only for plugins you tick in **Settings**. For plugins that
+  results of approved changes. Plugin settings are readable only for plugins you tick on the **Plugin settings** tab (with **Allow all** / **Clear all**), and only by tokens with the Settings scope. For plugins that
   keep people's email addresses (Account Requests, Password Reset), every address, user name and sender or recipient
   field is hidden as well, their stored sign-ups and addresses are never reachable, and a token can never change or call
   them.

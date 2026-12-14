@@ -27,6 +27,7 @@
                 #AgentAccessPage .aa-reason { margin: .6em 0; white-space: pre-wrap; overflow-wrap: anywhere; }
                 #AgentAccessPage .aa-warnbox { margin: .6em 0; padding: .5em .8em; border-radius: var(--aa-round); background: rgba(217,83,79,.15); border: 1px solid var(--aa-bad); }
                 #AgentAccessPage .aa-sec { margin: .5em 0; }
+                #AgentAccessPage #SetPlugins { row-gap: .7em; }
                 #AgentAccessPage .aa-tl { list-style: none; margin: .6em 0; padding: 0; }
                 #AgentAccessPage .aa-tl li { margin: .35em 0; padding: .35em .6em; border-radius: var(--aa-round); background: rgba(255,255,255,.04); white-space: pre-wrap; }
                 #AgentAccessPage .aa-tl li.aa-admin { background: rgba(0,164,220,.10); }
@@ -91,6 +92,7 @@
                 <button is="emby-button" type="button" class="raised emby-button aa-on" data-tab="waiting"><span>Waiting for you<span class="aa-badge" id="PendingBadge"></span></span></button>
                 <button is="emby-button" type="button" class="raised emby-button" data-tab="threads"><span>Threads<span class="aa-badge" id="ThreadBadge"></span></span></button>
                 <button is="emby-button" type="button" class="raised emby-button" data-tab="tokens"><span>Tokens</span></button>
+                <button is="emby-button" type="button" class="raised emby-button" data-tab="pluginsettings"><span>Plugin settings</span></button>
                 <button is="emby-button" type="button" class="raised emby-button" data-tab="history"><span>History</span></button>
                 <button is="emby-button" type="button" class="raised emby-button" data-tab="audit"><span>Audit log</span></button>
                 <button is="emby-button" type="button" class="raised emby-button" data-tab="settings"><span>Settings</span></button>
@@ -110,6 +112,19 @@
                 <div id="ThreadList"></div>
             </div>
 
+            <div class="aa-tab" data-tab="pluginsettings">
+                <h3 style="margin-top:0">Which plugins' settings tokens can read</h3>
+                <div class="fieldDescription">Applies to every token that has the <b>Settings</b> scope (set per token on the Tokens tab). A token needs both: the Settings scope, and the plugin ticked here. Changes save at once and take effect immediately. Passwords, keys and email addresses are always hidden; tokens can never change these plugins' settings without your approval.</div>
+                <div class="aa-btns" style="margin:.8em 0">
+                    <button is="emby-button" type="button" class="raised emby-button" id="PluginsAllBtn"><span>Allow all</span></button>
+                    <button is="emby-button" type="button" class="raised emby-button" id="PluginsNoneBtn"><span>Clear all</span></button>
+                    <span class="aa-meta" id="PluginsCount"></span>
+                </div>
+                <div id="SetPlugins" class="aa-scopes"></div>
+                <div class="fieldDescription" id="PersonalNote" style="margin-top:.8em"></div>
+                <div class="aa-msg" id="PluginsMsg"></div>
+            </div>
+
             <div class="aa-tab" data-tab="tokens">
                 <div class="aa-btns" style="margin:0 0 1em"><button is="emby-button" type="button" class="raised button-submit emby-button" id="NewTokenBtn"><span>New token</span></button></div>
                 <div id="SecretBox"></div>
@@ -124,6 +139,7 @@
                     <h3 style="margin-top:1em">What it can read</h3>
                     <div class="aa-meta">Amber scopes are sensitive and start off. You can also allow one for a limited time; the token can ask you for one when it needs it.</div>
                     <div class="aa-scopes" id="TokScopes"></div>
+                    <div class="aa-meta" style="margin:.3em 0 1em">With <b>Settings</b>, which plugins' settings it can read is chosen on the <a href="#" id="GoPluginSettings" is="emby-linkbutton" class="button-link">Plugin settings</a> tab.</div>
                     <div class="aa-field"><label for="TokNets">Only allow from these addresses</label><textarea id="TokNets" placeholder="192.168.1.20&#10;192.168.1.0/24"></textarea><div class="fieldDescription">IP addresses or ranges, one per line. Leave empty to allow any address. Limiting a token to the one machine that uses it means a copied token is useless anywhere else.</div></div>
                     <div class="aa-btns">
                         <button is="emby-button" type="button" class="raised button-submit emby-button" id="TokSaveBtn"><span>Create token</span></button>
@@ -170,11 +186,6 @@
                         <div class="aa-field"><label for="SetMaxPending">Most waiting proposals per token</label><input type="number" id="SetMaxPending" min="1" data-key="MaxPendingPerToken" /></div>
                         <div class="aa-field"><label for="SetAudit">Keep the audit log for (days)</label><input type="number" id="SetAudit" min="1" data-key="AuditRetentionDays" /></div>
                         <div class="aa-field"><label for="SetLockout">Wrong tokens before an address is locked out</label><input type="number" id="SetLockout" min="1" data-key="FailedAttemptsBeforeLockout" /><div class="fieldDescription">Counted over 10 minutes; the lockout lasts 15 minutes.</div></div>
-                    </div>
-                    <div class="aa-field"><label>Plugins whose settings tokens may read</label>
-                        <div id="SetPlugins" class="aa-scopes"></div>
-                        <div class="fieldDescription">Only for tokens with the Settings scope. Passwords, keys and email addresses are still blanked out. For plugins that keep people's email addresses, every address, user name and sender or recipient field is hidden too, their stored sign-ups and addresses are never reachable, and tokens can never change them.</div>
-                        <input type="hidden" id="SetReadable" data-key="ReadablePluginSettings" />
                     </div>
                     <div style="margin:1.2em 0 1.5em"><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="SetCode" data-key="AllowCodeChanges" /><span>Allow proposals that install plugins, add plugin repositories, change scripts, CSS or HTML that the web client loads, or make someone an administrator</span></label>
                     <div class="fieldDescription">Off is safest: approving one of these by mistake would run code on the server or in every user's browser. When on, they always come with a red warning and the whole body shown.</div></div>
@@ -816,17 +827,54 @@
             });
 
             // ---------------- Settings ----------------
+            var pluginState = { plugins: [], personal: [] };
+
             function renderPluginChoices(readable, plugins, personal) {
-                var allowed = (readable || '').split(/[\s,]+/).filter(Boolean).map(function (x) { return x.replace(/-/g, '').toLowerCase(); });
-                var locked = personal.map(function (p) { return String(pick(p, 'Id')).replace(/-/g, '').toLowerCase(); });
-                $('SetPlugins').innerHTML = plugins.filter(function (p) { return p.Id.replace(/-/g, '').toLowerCase() !== pluginId.replace(/-/g, ''); }).map(function (p) {
+                var seen = {};
+                pluginState.plugins = plugins.filter(function (p) {
                     var id = p.Id.replace(/-/g, '').toLowerCase();
-                    var isPersonal = locked.indexOf(id) >= 0;
+                    if (seen[id] || id === pluginId.replace(/-/g, '').toLowerCase()) { return false; }
+                    seen[id] = true;
+                    return true;
+                });
+                pluginState.personal = personal.map(function (p) { return String(pick(p, 'Id')).replace(/-/g, '').toLowerCase(); });
+                var allowed = (readable || '').split(/[\s,]+/).filter(Boolean).map(function (x) { return x.replace(/[-{}]/g, '').toLowerCase(); });
+                $('SetPlugins').innerHTML = pluginState.plugins.map(function (p) {
+                    var id = p.Id.replace(/-/g, '').toLowerCase();
+                    var isPersonal = pluginState.personal.indexOf(id) >= 0;
                     return '<label class="checkboxContainer" style="margin:0"><input is="emby-checkbox" type="checkbox" data-plugin="' + esc(id) + '"' +
                         (allowed.indexOf(id) >= 0 ? ' checked' : '') + ' /><span>' + esc(p.Name) +
-                        (isPersonal ? ' <span class="aa-meta">(addresses and user names always hidden; read only)</span>' : '') + '</span></label>';
+                        (isPersonal ? ' <span class="aa-meta">(addresses hidden)</span>' : '') + '</span></label>';
                 }).join('');
+                $('PersonalNote').textContent = pluginState.personal.length ? 'Plugins marked "addresses hidden" keep people\'s email addresses. Their addresses and user names are hidden too, and they are left out of Allow all: tick them on their own if you need them read.' : '';
+                countPlugins();
             }
+
+            function countPlugins() {
+                var boxes = all('#SetPlugins input[data-plugin]');
+                $('PluginsCount').textContent = boxes.filter(function (x) { return x.checked; }).length + ' of ' + boxes.length + ' readable';
+            }
+
+            function savePluginChoices() {
+                var ids = all('#SetPlugins input[data-plugin]').filter(function (x) { return x.checked; }).map(function (x) { return x.getAttribute('data-plugin'); });
+                countPlugins();
+                say('PluginsMsg', 'Saving…');
+                return ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+                    c.ReadablePluginSettings = ids.join('\n');
+                    return ApiClient.updatePluginConfiguration(pluginId, c);
+                }).then(function () { say('PluginsMsg', 'Saved.', 'ok'); }, function () { say('PluginsMsg', 'Couldn\'t save.', 'err'); });
+            }
+
+            $('SetPlugins').addEventListener('change', function (ev) { if (ev.target.matches('input[data-plugin]')) { savePluginChoices(); } });
+            $('PluginsAllBtn').addEventListener('click', function () {
+                all('#SetPlugins input[data-plugin]').forEach(function (x) { if (pluginState.personal.indexOf(x.getAttribute('data-plugin')) < 0) { x.checked = true; } });
+                savePluginChoices();
+            });
+            $('PluginsNoneBtn').addEventListener('click', function () {
+                all('#SetPlugins input[data-plugin]').forEach(function (x) { x.checked = false; });
+                savePluginChoices();
+            });
+            $('GoPluginSettings').addEventListener('click', function (ev) { ev.preventDefault(); showTab('pluginsettings'); });
 
             function loadSettings() {
                 return Promise.all([
@@ -847,8 +895,6 @@
                 ev.preventDefault();
                 Dashboard.showLoadingMsg();
                 // Read the saved settings first, so the pause switch isn't overwritten by an old copy.
-                $('SetReadable').value = all('#SetPlugins input[data-plugin]').filter(function (x) { return x.checked && !x.disabled; })
-                    .map(function (x) { return x.getAttribute('data-plugin'); }).join('\n');
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
                     all('#SettingsForm [data-key]').forEach(function (el) {
                         var k = el.getAttribute('data-key');
@@ -857,14 +903,8 @@
                     return ApiClient.updatePluginConfiguration(pluginId, c);
                 }).then(function (r) {
                     Dashboard.processPluginConfigurationUpdateResult(r);
-                    // Read back what the server now has, so a save that didn't take shows up straight away.
-                    return ApiClient.getPluginConfiguration(pluginId).then(function (saved) {
-                        var names = all('#SetPlugins input[data-plugin]').filter(function (x) {
-                            return (saved.ReadablePluginSettings || '').replace(/-/g, '').toLowerCase().indexOf(x.getAttribute('data-plugin')) >= 0;
-                        }).map(function (x) { return x.parentNode.querySelector('span').firstChild.textContent.trim(); });
-                        say('SettingsMsg', 'Saved. Tokens with the Settings scope can read: ' + (names.length ? names.join(', ') : 'no plugin settings') + '.', 'ok');
-                        load();
-                    });
+                    say('SettingsMsg', 'Saved.', 'ok');
+                    load();
                 }, function () { Dashboard.hideLoadingMsg(); say('SettingsMsg', 'Couldn\'t save.', 'err'); });
                 return false;
             });
