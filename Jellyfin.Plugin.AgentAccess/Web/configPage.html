@@ -1,0 +1,670 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Agent Access</title>
+</head>
+<body>
+<div id="AgentAccessPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-select,emby-checkbox">
+    <div data-role="content">
+        <div class="content-primary">
+            <style>
+                #AgentAccessPage { --aa-accent: #00a4dc; --aa-warn: #e0a030; --aa-bad: #d9534f; --aa-good: #52b54b; --aa-round: 8px; }
+                #AgentAccessPage .aa-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .6em 1em; padding: .9em 1.1em; margin: 0 0 1.2em; border-radius: var(--aa-round); border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.03); }
+                #AgentAccessPage .aa-bar.aa-paused { border-color: var(--aa-bad); background: rgba(217,83,79,.12); }
+                #AgentAccessPage .aa-bar .aa-state { font-weight: 600; flex: 1 1 14em; }
+                #AgentAccessPage .aa-bar button { margin: 0; }
+                #AgentAccessPage .aa-tabs { display: flex; flex-wrap: wrap; gap: .4em; margin: 0 0 1.4em; }
+                #AgentAccessPage .aa-tabs button { margin: 0; }
+                #AgentAccessPage .aa-tabs button.aa-on { background: var(--aa-accent); color: #fff; }
+                #AgentAccessPage .aa-tab { display: none; }
+                #AgentAccessPage .aa-tab.aa-on { display: block; }
+                #AgentAccessPage .aa-badge { display: inline-block; min-width: 1.3em; padding: 0 .35em; margin-left: .3em; border-radius: 1em; background: var(--aa-bad); color: #fff; font-size: .8em; line-height: 1.3em; text-align: center; }
+                #AgentAccessPage .aa-badge:empty { display: none; }
+                #AgentAccessPage .aa-card { border: 1px solid rgba(255,255,255,.12); border-radius: var(--aa-round); padding: .9em 1.1em; margin: 0 0 .9em; background: rgba(255,255,255,.03); }
+                #AgentAccessPage .aa-card h3 { margin: 0 0 .25em; font-weight: 500; overflow-wrap: anywhere; }
+                #AgentAccessPage .aa-meta { opacity: .75; font-size: .9em; }
+                #AgentAccessPage .aa-reason { margin: .6em 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+                #AgentAccessPage .aa-warnbox { margin: .6em 0; padding: .5em .8em; border-radius: var(--aa-round); background: rgba(217,83,79,.15); border: 1px solid var(--aa-bad); }
+                #AgentAccessPage .aa-cautionbox { margin: .6em 0; padding: .5em .8em; border-radius: var(--aa-round); background: rgba(224,160,48,.12); border: 1px solid var(--aa-warn); }
+                #AgentAccessPage .aa-call { font-family: monospace; padding: .4em .7em; border-radius: var(--aa-round); background: rgba(0,0,0,.35); overflow-wrap: anywhere; }
+                #AgentAccessPage .aa-call b { color: var(--aa-accent); margin-right: .5em; }
+                #AgentAccessPage pre.aa-json { max-height: 22em; overflow: auto; margin: .5em 0; padding: .6em .8em; border-radius: var(--aa-round); background: rgba(0,0,0,.35); font-size: .85em; white-space: pre-wrap; overflow-wrap: anywhere; }
+                #AgentAccessPage table.aa-diff, #AgentAccessPage table.aa-table { width: 100%; border-collapse: collapse; margin: .5em 0; font-size: .88em; }
+                #AgentAccessPage table.aa-diff td, #AgentAccessPage table.aa-diff th, #AgentAccessPage table.aa-table td, #AgentAccessPage table.aa-table th { padding: .3em .5em; border-bottom: 1px solid rgba(255,255,255,.08); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+                #AgentAccessPage table.aa-diff td:first-child { font-family: monospace; }
+                #AgentAccessPage table.aa-diff .aa-old { color: #ff9a9a; text-decoration: line-through; }
+                #AgentAccessPage table.aa-diff .aa-new { color: #8fe08a; }
+                #AgentAccessPage .aa-btns { margin-top: .7em; display: flex; flex-wrap: wrap; gap: .5em; align-items: center; }
+                #AgentAccessPage .aa-btns button { margin: 0; }
+                #AgentAccessPage .aa-btns input, #AgentAccessPage .aa-btns select { flex: 1 1 12em; }
+                #AgentAccessPage .aa-pill { display: inline-block; padding: .05em .6em; border-radius: 1em; font-size: .8em; margin: 0 .3em .2em 0; vertical-align: middle; background: rgba(255,255,255,.12); }
+                #AgentAccessPage .aa-pill.aa-sens { background: rgba(224,160,48,.25); }
+                #AgentAccessPage .aa-pill.Pending, #AgentAccessPage .aa-pill.Running { background: var(--aa-warn); color: #000; }
+                #AgentAccessPage .aa-pill.Done, #AgentAccessPage .aa-pill.Active, #AgentAccessPage .aa-pill.allowed { background: var(--aa-good); color: #000; }
+                #AgentAccessPage .aa-pill.Failed, #AgentAccessPage .aa-pill.Rejected, #AgentAccessPage .aa-pill.Revoked, #AgentAccessPage .aa-pill.denied, #AgentAccessPage .aa-pill.error { background: var(--aa-bad); color: #fff; }
+                #AgentAccessPage .aa-pill.Expired, #AgentAccessPage .aa-pill.Cancelled { background: rgba(255,255,255,.2); }
+                #AgentAccessPage .aa-msg { margin: .8em 0; min-height: 1.2em; }
+                #AgentAccessPage .aa-err { color: #ff6b6b; }
+                #AgentAccessPage .aa-ok { color: var(--aa-good); }
+                #AgentAccessPage .aa-empty { opacity: .65; font-style: italic; margin: .5em 0 1.2em; }
+                #AgentAccessPage .aa-scopes { display: grid; grid-template-columns: repeat(auto-fill, minmax(17em, 1fr)); gap: .6em 1em; margin: .4em 0 1em; }
+                #AgentAccessPage .aa-scope { padding: .6em .8em; border-radius: var(--aa-round); border: 1px solid rgba(255,255,255,.1); }
+                #AgentAccessPage .aa-scope.aa-sens { border-color: rgba(224,160,48,.45); }
+                #AgentAccessPage .aa-scope label { font-weight: 500; display: block; margin-bottom: .15em; }
+                #AgentAccessPage .aa-scope .aa-desc { opacity: .7; font-size: .85em; margin-bottom: .4em; }
+                #AgentAccessPage select, #AgentAccessPage input[type=text], #AgentAccessPage input[type=number], #AgentAccessPage textarea { box-sizing: border-box; width: 100%; padding: .5em .6em; border-radius: var(--aa-round); border: 1px solid rgba(255,255,255,.2); background: rgba(0,0,0,.3); color: inherit; font: inherit; }
+                #AgentAccessPage textarea { min-height: 5em; font-family: monospace; }
+                #AgentAccessPage .aa-field { margin: 0 0 1.1em; }
+                #AgentAccessPage .aa-field > label { display: block; margin-bottom: .3em; }
+                #AgentAccessPage .aa-field .fieldDescription { margin-top: .3em; opacity: .7; font-size: .88em; }
+                #AgentAccessPage .aa-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(14em, 1fr)); gap: 0 1em; }
+                #AgentAccessPage .aa-secret { margin: .8em 0; padding: .8em 1em; border-radius: var(--aa-round); border: 1px solid var(--aa-accent); background: rgba(0,164,220,.1); }
+                #AgentAccessPage .aa-secret code { display: block; margin: .5em 0; padding: .5em .7em; border-radius: var(--aa-round); background: rgba(0,0,0,.4); font-size: 1.05em; user-select: all; overflow-wrap: anywhere; }
+                #AgentAccessPage details summary { cursor: pointer; opacity: .85; margin: .3em 0; }
+                #AgentAccessPage h2.sectionTitle { margin-top: 1.6em; }
+                #AgentAccessPage .aa-danger { background: var(--aa-bad) !important; color: #fff !important; }
+            </style>
+
+            <div class="aa-bar" id="StatusBar">
+                <div class="aa-state" id="StatusText">Loading…</div>
+                <button is="emby-button" type="button" class="raised emby-button" id="PauseBtn"><span>Pause all access</span></button>
+                <button is="emby-button" type="button" class="raised emby-button aa-danger" id="RevokeAllBtn"><span>Revoke all tokens</span></button>
+            </div>
+
+            <div class="aa-tabs" id="Tabs">
+                <button is="emby-button" type="button" class="raised emby-button aa-on" data-tab="waiting"><span>Waiting for you<span class="aa-badge" id="PendingBadge"></span></span></button>
+                <button is="emby-button" type="button" class="raised emby-button" data-tab="tokens"><span>Tokens</span></button>
+                <button is="emby-button" type="button" class="raised emby-button" data-tab="history"><span>History</span></button>
+                <button is="emby-button" type="button" class="raised emby-button" data-tab="audit"><span>Audit log</span></button>
+                <button is="emby-button" type="button" class="raised emby-button" data-tab="settings"><span>Settings</span></button>
+            </div>
+
+            <!-- ============ Waiting ============ -->
+            <div class="aa-tab aa-on" data-tab="waiting">
+                <p class="aa-meta" style="margin-top:0">Changes and read permissions that a token has asked for. Nothing happens until you approve it. An approved change runs from this page with your own sign-in.</p>
+                <div id="PendingList"></div>
+                <div class="aa-msg" id="WaitingMsg"></div>
+            </div>
+
+            <!-- ============ Tokens ============ -->
+            <div class="aa-tab" data-tab="tokens">
+                <div class="aa-btns" style="margin:0 0 1em"><button is="emby-button" type="button" class="raised button-submit emby-button" id="NewTokenBtn"><span>New token</span></button></div>
+                <div id="SecretBox"></div>
+                <div id="TokenForm" class="aa-card" style="display:none">
+                    <h3 id="TokenFormTitle">New token</h3>
+                    <div class="aa-row">
+                        <div class="aa-field"><label for="TokName">Name</label><input type="text" id="TokName" maxlength="100" placeholder="e.g. Assistant on the test box" /></div>
+                        <div class="aa-field"><label for="TokDays" id="TokDaysLabel">Expires after (days)</label><input type="number" id="TokDays" min="1" /><div class="fieldDescription" id="TokDaysHelp"></div></div>
+                        <div class="aa-field"><label for="TokRpm">Requests per minute</label><input type="number" id="TokRpm" min="0" /><div class="fieldDescription">0 = the limit in Settings.</div></div>
+                    </div>
+                    <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="TokPropose" /><span>Can propose changes (each one still needs your approval)</span></label>
+                    <h3 style="margin-top:1em">What it can read</h3>
+                    <div class="aa-meta">Amber scopes are sensitive and start off. You can also allow one for a limited time; the token can ask you for one when it needs it.</div>
+                    <div class="aa-scopes" id="TokScopes"></div>
+                    <div class="aa-field"><label for="TokNets">Only allow from these addresses</label><textarea id="TokNets" placeholder="192.168.1.20&#10;192.168.1.0/24"></textarea><div class="fieldDescription">IP addresses or ranges, one per line. Leave empty to allow any address. Limiting a token to the one machine that uses it means a copied token is useless anywhere else.</div></div>
+                    <div class="aa-btns">
+                        <button is="emby-button" type="button" class="raised button-submit emby-button" id="TokSaveBtn"><span>Create token</span></button>
+                        <button is="emby-button" type="button" class="raised emby-button" id="TokCancelBtn"><span>Cancel</span></button>
+                    </div>
+                    <div class="aa-msg" id="TokMsg"></div>
+                </div>
+                <div id="TokenList"></div>
+                <div class="aa-msg" id="TokensMsg"></div>
+            </div>
+
+            <!-- ============ History ============ -->
+            <div class="aa-tab" data-tab="history">
+                <div id="HistoryList"></div>
+                <div class="aa-btns"><button is="emby-button" type="button" class="raised emby-button" id="ClearHistoryBtn"><span>Clear history</span></button></div>
+                <div class="aa-msg" id="HistoryMsg"></div>
+            </div>
+
+            <!-- ============ Audit ============ -->
+            <div class="aa-tab" data-tab="audit">
+                <div class="aa-btns" style="margin:0 0 .8em">
+                    <select id="AuditOutcome" style="max-width:14em">
+                        <option value="">Everything</option>
+                        <option value="denied">Refused only</option>
+                        <option value="error">Errors only</option>
+                        <option value="allowed">Allowed only</option>
+                        <option value="info">Decisions and changes</option>
+                    </select>
+                    <select id="AuditToken" style="max-width:20em"><option value="">All tokens</option></select>
+                </div>
+                <table class="aa-table"><thead><tr><th>When</th><th>Who</th><th>What</th><th>Result</th><th>From</th></tr></thead><tbody id="AuditRows"></tbody></table>
+                <div class="aa-btns"><button is="emby-button" type="button" class="raised emby-button" id="AuditMoreBtn"><span>Show more</span></button><span class="aa-meta" id="AuditCount"></span></div>
+            </div>
+
+            <!-- ============ Settings ============ -->
+            <div class="aa-tab" data-tab="settings">
+                <form id="SettingsForm">
+                    <div class="aa-row">
+                        <div class="aa-field"><label for="SetDefaultDays">New tokens expire after (days)</label><input type="number" id="SetDefaultDays" min="1" data-key="DefaultTokenDays" /></div>
+                        <div class="aa-field"><label for="SetMaxDays">Longest a token can last (days)</label><input type="number" id="SetMaxDays" min="1" data-key="MaxTokenDays" /><div class="fieldDescription">Extending a token starts again from today, up to this.</div></div>
+                        <div class="aa-field"><label for="SetRpm">Requests per minute per token</label><input type="number" id="SetRpm" min="1" data-key="RequestsPerMinute" /></div>
+                        <div class="aa-field"><label for="SetExpiry">Proposals expire after (hours)</label><input type="number" id="SetExpiry" min="1" data-key="ProposalExpiryHours" /></div>
+                        <div class="aa-field"><label for="SetMaxPending">Most waiting proposals per token</label><input type="number" id="SetMaxPending" min="1" data-key="MaxPendingPerToken" /></div>
+                        <div class="aa-field"><label for="SetAudit">Keep the audit log for (days)</label><input type="number" id="SetAudit" min="1" data-key="AuditRetentionDays" /></div>
+                        <div class="aa-field"><label for="SetLockout">Wrong tokens before an address is locked out</label><input type="number" id="SetLockout" min="1" data-key="FailedAttemptsBeforeLockout" /><div class="fieldDescription">Counted over 10 minutes; the lockout lasts 15 minutes.</div></div>
+                    </div>
+                    <div class="aa-field"><label for="SetBlocked">Also never allow proposals to these API paths</label><textarea id="SetBlocked" data-key="ExtraBlockedPaths" placeholder="/Library/VirtualFolders&#10;/System/Shutdown"></textarea><div class="fieldDescription">One per line, matched from the start of the path. Sign-in, passwords, API keys, first-run setup, backups and Agent Access itself are always blocked.</div></div>
+                    <div class="aa-btns"><button is="emby-button" type="submit" class="raised button-submit block emby-button"><span>Save</span></button></div>
+                    <div class="aa-msg" id="SettingsMsg"></div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <script type="text/javascript">
+        (function () {
+            var pluginId = '7b04564c-354b-4c2b-b0f6-e496908cb81a';
+            var page = document.querySelector('#AgentAccessPage');
+            var state = { paused: false, scopes: [], tokens: [], proposals: [], marker: '__REDACTED__', defaultDays: 7, maxDays: 30 };
+            var editing = null;
+            var auditSkip = 0;
+
+            function $(id) { return page.querySelector('#' + id); }
+            function all(sel) { return Array.prototype.slice.call(page.querySelectorAll(sel)); }
+            function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+            // Jellyfin answers in PascalCase or camelCase depending on version; accept both.
+            function pick(o, k) { if (!o) { return undefined; } return o[k] !== undefined ? o[k] : o[k.charAt(0).toLowerCase() + k.slice(1)]; }
+            function when(d) { if (!d) { return ''; } var t = new Date(d); return isNaN(t) ? '' : t.toLocaleString(); }
+            function say(id, text, kind) { var el = $(id); el.textContent = text || ''; el.className = 'aa-msg' + (kind ? ' aa-' + kind : ''); }
+
+            function authHeader() {
+                return 'MediaBrowser Client="Agent Access", Device="Dashboard", DeviceId="' + ApiClient.deviceId() + '", Version="1", Token="' + ApiClient.accessToken() + '"';
+            }
+
+            // Calls Jellyfin with the administrator's own sign-in. Resolves with { status, text, json }.
+            function call(method, path, body) {
+                var opts = { method: method, headers: { 'Authorization': authHeader(), 'Accept': 'application/json' } };
+                if (body !== undefined && body !== null && body !== '') {
+                    opts.body = typeof body === 'string' ? body : JSON.stringify(body);
+                    opts.headers['Content-Type'] = 'application/json';
+                }
+                return fetch(ApiClient.getUrl(path.replace(/^\//, '')), opts).then(function (r) {
+                    return r.text().then(function (text) {
+                        var json = null;
+                        try { json = text ? JSON.parse(text) : null; } catch (e) { json = null; }
+                        return { status: r.status, ok: r.ok, text: text, json: json };
+                    });
+                });
+            }
+
+            function api(method, path, body) {
+                return call(method, 'AgentAccess/Admin/' + path, body).then(function (r) {
+                    if (!r.ok) { throw new Error((r.json && (pick(r.json, 'Error') || pick(r.json, 'Title'))) || ('Request failed (' + r.status + ')')); }
+                    return r.json;
+                });
+            }
+
+            // ---------------- Tabs ----------------
+            all('#Tabs button').forEach(function (b) {
+                b.addEventListener('click', function () { showTab(b.getAttribute('data-tab')); });
+            });
+            function showTab(name) {
+                all('#Tabs button').forEach(function (x) { x.classList.toggle('aa-on', x.getAttribute('data-tab') === name); });
+                all('.aa-tab').forEach(function (x) { x.classList.toggle('aa-on', x.getAttribute('data-tab') === name); });
+                if (name === 'audit') { auditSkip = 0; $('AuditRows').innerHTML = ''; loadAudit(); }
+            }
+
+            // ---------------- Overview ----------------
+            function load() {
+                return Promise.all([api('GET', 'Overview'), api('GET', 'Proposals')]).then(function (r) {
+                    var o = r[0];
+                    state.paused = !!pick(o, 'Paused');
+                    state.scopes = pick(o, 'Scopes') || [];
+                    state.tokens = pick(o, 'Tokens') || [];
+                    state.marker = pick(o, 'Marker') || state.marker;
+                    state.defaultDays = pick(o, 'DefaultTokenDays') || 7;
+                    state.maxDays = pick(o, 'MaxTokenDays') || 30;
+                    state.proposals = r[1] || [];
+                    renderStatus();
+                    renderPending();
+                    renderHistory();
+                    renderTokens();
+                    renderAuditTokens();
+                }, function (e) { say('WaitingMsg', e.message, 'err'); });
+            }
+
+            function renderStatus() {
+                var active = state.tokens.filter(function (t) { return pick(t, 'Active'); }).length;
+                $('StatusBar').classList.toggle('aa-paused', state.paused);
+                $('StatusText').textContent = state.paused
+                    ? 'Access is paused. Every token is refused and nothing can be approved.'
+                    : active + ' active token' + (active === 1 ? '' : 's') + '.';
+                $('PauseBtn').querySelector('span').textContent = state.paused ? 'Resume access' : 'Pause all access';
+                var pending = state.proposals.filter(function (p) { return pick(p, 'Status') === 'Pending'; }).length;
+                $('PendingBadge').textContent = pending ? String(pending) : '';
+            }
+
+            $('PauseBtn').addEventListener('click', function () {
+                api('POST', 'Pause', { Paused: !state.paused }).then(load, function (e) { say('WaitingMsg', e.message, 'err'); });
+            });
+
+            $('RevokeAllBtn').addEventListener('click', function () {
+                if (!window.confirm('Revoke every token? Anything using them stops working at once, and waiting proposals are rejected. You can create new tokens afterwards.')) { return; }
+                api('POST', 'RevokeAll').then(load, function (e) { say('WaitingMsg', e.message, 'err'); });
+            });
+
+            // ---------------- JSON helpers for the change preview ----------------
+            function flatten(v, prefix, out) {
+                if (v !== null && typeof v === 'object') {
+                    var keys = Object.keys(v);
+                    if (!keys.length) { out[prefix || '(root)'] = Array.isArray(v) ? '[]' : '{}'; }
+                    keys.forEach(function (k) { flatten(v[k], prefix ? prefix + (Array.isArray(v) ? '[' + k + ']' : '.' + k) : (Array.isArray(v) ? '[' + k + ']' : k), out); });
+                } else {
+                    out[prefix || '(root)'] = v;
+                }
+                return out;
+            }
+
+            // Puts the server's current value back wherever the proposal sends the redaction marker.
+            // Returns the list of paths it couldn't fill in.
+            function restoreSecrets(proposed, current, path, missing) {
+                if (proposed === null || typeof proposed !== 'object') { return missing; }
+                Object.keys(proposed).forEach(function (k) {
+                    var here = path + '.' + k;
+                    var cur = current && typeof current === 'object' ? current[k] : undefined;
+                    if (proposed[k] === state.marker) {
+                        if (cur === undefined) { missing.push(here.slice(1)); } else { proposed[k] = cur; }
+                    } else {
+                        restoreSecrets(proposed[k], cur, here, missing);
+                    }
+                });
+                return missing;
+            }
+
+            // The GET that returns what a settings-style call would replace, if there is one.
+            function currentFor(method, path) {
+                var bare = path.split('?')[0];
+                if (method !== 'POST' && method !== 'PUT') { return null; }
+                if (/^\/System\/Configuration(\/[A-Za-z0-9_\-]+)?$/i.test(bare) || /^\/Plugins\/[0-9a-fA-F\-]{32,36}\/Configuration$/i.test(bare)) {
+                    return { path: bare, part: null };
+                }
+                var m = /^\/Users\/([0-9a-fA-F\-]{32,36})\/(Policy|Configuration)$/i.exec(bare);
+                if (m) { return { path: '/Users/' + m[1], part: m[2].toLowerCase() === 'policy' ? 'Policy' : 'Configuration' }; }
+                return null;
+            }
+
+            function fetchCurrent(p) {
+                var target = currentFor(pick(p, 'Method'), pick(p, 'Path'));
+                if (!target) { return Promise.resolve(null); }
+                return call('GET', target.path).then(function (r) {
+                    if (!r.ok || !r.json) { return null; }
+                    return target.part ? pick(r.json, target.part) : r.json;
+                });
+            }
+
+            // Builds the body that will really be sent: secrets restored. Rejects if a secret can't be restored.
+            function prepareBody(p, current) {
+                var raw = pick(p, 'Body') || '';
+                if (!raw) { return { body: '', proposed: null }; }
+                var proposed = JSON.parse(raw);
+                if (raw.indexOf(state.marker) >= 0) {
+                    var missing = restoreSecrets(proposed, current, '', []);
+                    if (missing.length) { throw new Error('The proposal sends hidden values that couldn\'t be matched to current settings: ' + missing.join(', ')); }
+                }
+                return { body: JSON.stringify(proposed), proposed: proposed };
+            }
+
+            function diffTable(current, proposed, rawProposed) {
+                var a = flatten(current, '', {});
+                var b = flatten(proposed, '', {});
+                var hidden = flatten(rawProposed, '', {});
+                var keys = Object.keys(a).concat(Object.keys(b).filter(function (k) { return !(k in a); }));
+                var rows = keys.filter(function (k) { return JSON.stringify(a[k]) !== JSON.stringify(b[k]); }).map(function (k) {
+                    var oldV = k in a ? JSON.stringify(a[k]) : '(not set)';
+                    var newV = k in b ? JSON.stringify(b[k]) : '(removed)';
+                    return '<tr><td>' + esc(k) + '</td><td class="aa-old">' + esc(oldV) + '</td><td class="aa-new">' + esc(newV) + '</td></tr>';
+                });
+                var kept = Object.keys(hidden).filter(function (k) { return hidden[k] === state.marker; }).length;
+                var note = kept ? '<div class="aa-meta">' + kept + ' hidden value' + (kept === 1 ? '' : 's') + ' (passwords, keys and similar) stay as they are.</div>' : '';
+                if (!rows.length) { return '<div class="aa-meta">This doesn\'t change any current value.</div>' + note; }
+                return '<table class="aa-diff"><thead><tr><th>Setting</th><th>Now</th><th>After</th></tr></thead><tbody>' + rows.join('') + '</tbody></table>' + note;
+            }
+
+            // ---------------- Waiting ----------------
+            function renderPending() {
+                var list = state.proposals.filter(function (p) { return pick(p, 'Status') === 'Pending'; });
+                var box = $('PendingList');
+                if (!list.length) { box.innerHTML = '<div class="aa-empty">Nothing is waiting.</div>'; return; }
+                box.innerHTML = '';
+                list.forEach(function (p) { box.appendChild(pendingCard(p)); });
+            }
+
+            function pendingCard(p) {
+                var card = document.createElement('div');
+                card.className = 'aa-card';
+                var id = pick(p, 'Id');
+                var isScope = pick(p, 'Kind') === 'Scope';
+                var html = '<h3>' + esc(pick(p, 'Title')) + '</h3>' +
+                    '<div class="aa-meta">From token <b>' + esc(pick(p, 'TokenName')) + '</b> · ' + esc(when(pick(p, 'CreatedUtc'))) + ' · expires ' + esc(when(pick(p, 'ExpiresUtc'))) + '</div>';
+                if (pick(p, 'Reason')) { html += '<div class="aa-reason">' + esc(pick(p, 'Reason')) + '</div>'; }
+                if (isScope) {
+                    var s = state.scopes.filter(function (x) { return pick(x, 'Key') === pick(p, 'Scope'); })[0];
+                    html += '<div class="aa-cautionbox">' + esc(s ? pick(s, 'Description') : pick(p, 'Scope')) + '</div>';
+                    var h = pick(p, 'Hours');
+                    html += '<div class="aa-btns"><select class="aa-hours">' +
+                        [[1, '1 hour'], [4, '4 hours'], [24, '24 hours'], [168, '7 days'], [0, 'Until the token expires']].map(function (o) {
+                            return '<option value="' + o[0] + '"' + (o[0] === h ? ' selected' : '') + '>Allow for ' + o[1] + '</option>';
+                        }).join('') + '</select></div>';
+                } else {
+                    if (pick(p, 'Warning')) { html += '<div class="aa-warnbox">' + esc(pick(p, 'Warning')) + '</div>'; }
+                    html += '<div class="aa-call"><b>' + esc(pick(p, 'Method')) + '</b>' + esc(pick(p, 'Path')) + '</div>';
+                    html += '<div class="aa-preview"><div class="aa-meta">Loading the current values…</div></div>';
+                }
+                html += '<div class="aa-btns">' +
+                    '<button is="emby-button" type="button" class="raised button-submit emby-button aa-approve"><span>' + (isScope ? 'Allow' : 'Approve and run') + '</span></button>' +
+                    '<input type="text" class="aa-note" maxlength="500" placeholder="Note for the token (optional)" />' +
+                    '<button is="emby-button" type="button" class="raised emby-button aa-reject"><span>Reject</span></button></div>' +
+                    '<div class="aa-msg"></div>';
+                card.innerHTML = html;
+                var msg = card.querySelector('.aa-msg');
+
+                if (!isScope) {
+                    var preview = card.querySelector('.aa-preview');
+                    var raw = pick(p, 'Body') || '';
+                    fetchCurrent(p).then(function (current) {
+                        var out = '';
+                        if (raw && current !== null) {
+                            try {
+                                var prepared = prepareBody(p, current);
+                                out = diffTable(current, prepared.proposed, JSON.parse(raw));
+                            } catch (e) {
+                                out = '<div class="aa-warnbox">' + esc(e.message) + '</div>';
+                            }
+                        }
+                        if (raw) {
+                            var pretty = raw;
+                            try { pretty = JSON.stringify(JSON.parse(raw), null, 2); } catch (e) { }
+                            out += '<details' + (current === null ? ' open' : '') + '><summary>Body sent</summary><pre class="aa-json">' + esc(pretty) + '</pre></details>';
+                            if (/\[redacted(-email|-ip)?\]/.test(raw)) {
+                                out += '<div class="aa-cautionbox">The body contains a blanked-out value inside some text. Approving would save that placeholder text.</div>';
+                            }
+                        } else {
+                            out += '<div class="aa-meta">No body.</div>';
+                        }
+                        preview.innerHTML = out;
+                    });
+                }
+
+                card.querySelector('.aa-approve').addEventListener('click', function () {
+                    var note = card.querySelector('.aa-note').value;
+                    all('.aa-approve, .aa-reject').forEach(function (b) { b.disabled = true; });
+                    msg.textContent = isScope ? 'Allowing…' : 'Running…'; msg.className = 'aa-msg';
+                    var done = isScope
+                        ? api('POST', 'Proposals/' + id + '/Approve', { Hours: parseInt(card.querySelector('.aa-hours').value, 10), Note: note })
+                        : run(id, note);
+                    done.then(function (text) {
+                        msg.textContent = typeof text === 'string' ? text : 'Allowed.'; msg.className = 'aa-msg aa-ok';
+                        setTimeout(load, 1200);
+                    }, function (e) {
+                        msg.textContent = e.message; msg.className = 'aa-msg aa-err';
+                        setTimeout(load, 2500);
+                    }).finally(function () { all('.aa-approve, .aa-reject').forEach(function (b) { b.disabled = false; }); });
+                });
+
+                card.querySelector('.aa-reject').addEventListener('click', function () {
+                    api('POST', 'Proposals/' + id + '/Reject', { Note: card.querySelector('.aa-note').value }).then(load, function (e) {
+                        msg.textContent = e.message; msg.className = 'aa-msg aa-err';
+                    });
+                });
+                return card;
+            }
+
+            // Approves a change, runs it with the administrator's sign-in, and reports the result back.
+            function run(id, note) {
+                return api('POST', 'Proposals/' + id + '/Approve', { Note: note }).then(function (p) {
+                    return fetchCurrent(p).then(function (current) {
+                        var prepared;
+                        try { prepared = prepareBody(p, current); } catch (e) {
+                            return api('POST', 'Proposals/' + id + '/Result', { Status: 0, Body: e.message }).then(function () { throw e; });
+                        }
+                        return call(pick(p, 'Method'), pick(p, 'Path'), prepared.body).then(function (r) {
+                            return api('POST', 'Proposals/' + id + '/Result', { Status: r.status, Body: (r.text || '').slice(0, 4000) }).then(function () {
+                                if (!r.ok) { throw new Error('Jellyfin answered ' + r.status + (r.text ? ': ' + r.text.slice(0, 300) : '')); }
+                                return 'Done (' + r.status + ').';
+                            });
+                        }, function (err) {
+                            return api('POST', 'Proposals/' + id + '/Result', { Status: 0, Body: String(err) }).then(function () { throw err; });
+                        });
+                    });
+                });
+            }
+
+            // ---------------- History ----------------
+            function renderHistory() {
+                var list = state.proposals.filter(function (p) { return pick(p, 'Status') !== 'Pending'; });
+                var box = $('HistoryList');
+                if (!list.length) { box.innerHTML = '<div class="aa-empty">No decided proposals yet.</div>'; return; }
+                box.innerHTML = list.map(function (p) {
+                    var st = pick(p, 'Status');
+                    var isScope = pick(p, 'Kind') === 'Scope';
+                    var detail = isScope ? '' : '<div class="aa-call"><b>' + esc(pick(p, 'Method')) + '</b>' + esc(pick(p, 'Path')) + '</div>';
+                    var result = pick(p, 'Result');
+                    return '<div class="aa-card"><h3><span class="aa-pill ' + esc(st) + '">' + esc(st === 'Running' ? 'Approved, no result' : st) + '</span>' + esc(pick(p, 'Title')) + '</h3>' +
+                        '<div class="aa-meta">Token <b>' + esc(pick(p, 'TokenName')) + '</b> · asked ' + esc(when(pick(p, 'CreatedUtc'))) +
+                        (pick(p, 'DecidedUtc') ? ' · decided ' + esc(when(pick(p, 'DecidedUtc'))) : '') + (pick(p, 'DecidedBy') ? ' by ' + esc(pick(p, 'DecidedBy')) : '') +
+                        (pick(p, 'ResultStatus') != null ? ' · answer ' + esc(pick(p, 'ResultStatus')) : '') + '</div>' + detail +
+                        (pick(p, 'Note') ? '<div class="aa-reason">Note: ' + esc(pick(p, 'Note')) + '</div>' : '') +
+                        (pick(p, 'Reason') ? '<details><summary>Reason given</summary><div class="aa-reason">' + esc(pick(p, 'Reason')) + '</div></details>' : '') +
+                        (result ? '<details><summary>Result</summary><pre class="aa-json">' + esc(result) + '</pre></details>' : '') + '</div>';
+                }).join('');
+            }
+
+            $('ClearHistoryBtn').addEventListener('click', function () {
+                if (!window.confirm('Remove all decided proposals from the history? The audit log keeps its record.')) { return; }
+                api('DELETE', 'Proposals').then(load, function (e) { say('HistoryMsg', e.message, 'err'); });
+            });
+
+            // ---------------- Tokens ----------------
+            function tokenState(t) {
+                if (pick(t, 'RevokedUtc')) { return 'Revoked'; }
+                if (new Date(pick(t, 'ExpiresUtc')) <= new Date()) { return 'Expired'; }
+                return 'Active';
+            }
+
+            function scopeLabel(key) {
+                var s = state.scopes.filter(function (x) { return pick(x, 'Key') === key; })[0];
+                return s ? { label: pick(s, 'Label'), sensitive: pick(s, 'Sensitive') } : { label: key, sensitive: true };
+            }
+
+            function renderTokens() {
+                var box = $('TokenList');
+                if (!state.tokens.length) { box.innerHTML = '<div class="aa-empty">No tokens yet.</div>'; return; }
+                box.innerHTML = '';
+                state.tokens.forEach(function (t) {
+                    var st = tokenState(t);
+                    var scopes = pick(t, 'Scopes') || {};
+                    var chips = Object.keys(scopes).filter(function (k) { return !scopes[k] || new Date(scopes[k]) > new Date(); }).map(function (k) {
+                        var s = scopeLabel(k);
+                        return '<span class="aa-pill' + (s.sensitive ? ' aa-sens' : '') + '">' + esc(s.label) + (scopes[k] ? ' until ' + esc(when(scopes[k])) : '') + '</span>';
+                    }).join('') || '<span class="aa-meta">Nothing</span>';
+                    var nets = pick(t, 'AllowedNetworks') || [];
+                    var card = document.createElement('div');
+                    card.className = 'aa-card';
+                    card.innerHTML = '<h3><span class="aa-pill ' + st + '">' + st + '</span>' + esc(pick(t, 'Name')) + ' <span class="aa-meta">' + esc(pick(t, 'Hint')) + '…</span></h3>' +
+                        '<div class="aa-meta">Created ' + esc(when(pick(t, 'CreatedUtc'))) + (pick(t, 'CreatedBy') ? ' by ' + esc(pick(t, 'CreatedBy')) : '') +
+                        ' · ' + (st === 'Revoked' ? 'revoked ' + esc(when(pick(t, 'RevokedUtc'))) : (st === 'Expired' ? 'expired ' : 'expires ') + esc(when(pick(t, 'ExpiresUtc')))) +
+                        ' · last used ' + (pick(t, 'LastUsedUtc') ? esc(when(pick(t, 'LastUsedUtc'))) + ' from ' + esc(pick(t, 'LastUsedFrom')) : 'never') + '</div>' +
+                        '<div style="margin:.5em 0">' + chips + '</div>' +
+                        '<div class="aa-meta">' + (pick(t, 'CanPropose') ? 'Can propose changes' : 'Read only') + ' · ' +
+                        (nets.length ? 'only from ' + esc(nets.join(', ')) : 'from any address') +
+                        (pick(t, 'RequestsPerMinute') ? ' · ' + esc(pick(t, 'RequestsPerMinute')) + ' requests/min' : '') + '</div>' +
+                        '<div class="aa-btns">' +
+                        (st !== 'Revoked' ? '<button is="emby-button" type="button" class="raised emby-button" data-act="edit"><span>Edit</span></button>' +
+                            '<button is="emby-button" type="button" class="raised emby-button" data-act="rotate"><span>New secret</span></button>' +
+                            '<button is="emby-button" type="button" class="raised emby-button aa-danger" data-act="revoke"><span>Revoke</span></button>' : '') +
+                        (st !== 'Active' ? '<button is="emby-button" type="button" class="raised emby-button" data-act="delete"><span>Delete</span></button>' : '') +
+                        '</div>';
+                    card.addEventListener('click', function (ev) {
+                        var b = ev.target.closest('button[data-act]');
+                        if (!b) { return; }
+                        tokenAction(t, b.getAttribute('data-act'));
+                    });
+                    box.appendChild(card);
+                });
+            }
+
+            function tokenAction(t, act) {
+                var id = pick(t, 'Id');
+                if (act === 'edit') { openForm(t); return; }
+                if (act === 'rotate') {
+                    if (!window.confirm('Give "' + pick(t, 'Name') + '" a new secret? The current one stops working at once.')) { return; }
+                    api('POST', 'Tokens/' + id + '/Rotate').then(function (r) { showSecret(pick(pick(r, 'Token'), 'Name'), pick(r, 'Secret')); load(); }, function (e) { say('TokensMsg', e.message, 'err'); });
+                } else if (act === 'revoke') {
+                    if (!window.confirm('Revoke "' + pick(t, 'Name') + '"? It stops working at once and can\'t be turned back on.')) { return; }
+                    api('POST', 'Tokens/' + id + '/Revoke').then(load, function (e) { say('TokensMsg', e.message, 'err'); });
+                } else if (act === 'delete') {
+                    api('DELETE', 'Tokens/' + id).then(load, function (e) { say('TokensMsg', e.message, 'err'); });
+                }
+            }
+
+            function showSecret(name, secret) {
+                var box = $('SecretBox');
+                box.innerHTML = '<div class="aa-secret"><b>Secret for ' + esc(name) + '</b>' +
+                    '<code>' + esc(secret) + '</code>' +
+                    '<div class="aa-meta">This is shown once; only a fingerprint of it is stored. Save it in a file on the machine that will use it, readable only by that account (for example <code style="display:inline;padding:0 .3em">chmod 600</code>), rather than pasting it into a chat.</div>' +
+                    '<div class="aa-btns"><button is="emby-button" type="button" class="raised emby-button" id="CopySecretBtn"><span>Copy</span></button>' +
+                    '<button is="emby-button" type="button" class="raised emby-button" id="HideSecretBtn"><span>I\'ve saved it</span></button></div></div>';
+                $('CopySecretBtn').addEventListener('click', function () {
+                    if (navigator.clipboard) { navigator.clipboard.writeText(secret).then(function () { $('CopySecretBtn').querySelector('span').textContent = 'Copied'; }); }
+                });
+                $('HideSecretBtn').addEventListener('click', function () { box.innerHTML = ''; });
+                showTab('tokens');
+                box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+
+            var HOURS = [['off', 'Off'], ['1', '1 hour'], ['24', '24 hours'], ['168', '7 days'], ['0', 'Whole token life']];
+
+            function openForm(t) {
+                editing = t || null;
+                $('SecretBox').innerHTML = '';
+                $('TokenForm').style.display = '';
+                $('TokenFormTitle').textContent = t ? 'Edit ' + pick(t, 'Name') : 'New token';
+                $('TokSaveBtn').querySelector('span').textContent = t ? 'Save' : 'Create token';
+                $('TokName').value = t ? pick(t, 'Name') : '';
+                $('TokDays').value = t ? '' : state.defaultDays;
+                $('TokDays').max = state.maxDays;
+                $('TokDaysLabel').textContent = t ? 'Extend: expires after (days from today)' : 'Expires after (days)';
+                $('TokDaysHelp').textContent = (t ? 'Leave empty to keep ' + when(pick(t, 'ExpiresUtc')) + '. ' : '') + 'At most ' + state.maxDays + ' days.';
+                $('TokRpm').value = t ? pick(t, 'RequestsPerMinute') || 0 : 0;
+                $('TokPropose').checked = t ? !!pick(t, 'CanPropose') : true;
+                $('TokNets').value = t ? (pick(t, 'AllowedNetworks') || []).join('\n') : '';
+                var granted = t ? pick(t, 'Scopes') || {} : null;
+                $('TokScopes').innerHTML = state.scopes.map(function (s) {
+                    var key = pick(s, 'Key');
+                    var opts = HOURS.slice();
+                    var sel;
+                    if (granted) {
+                        if (key in granted && (!granted[key] || new Date(granted[key]) > new Date())) {
+                            if (granted[key]) { opts.unshift(['-1', 'Keep (until ' + when(granted[key]) + ')']); sel = '-1'; } else { sel = '0'; }
+                        } else { sel = 'off'; }
+                    } else {
+                        sel = pick(s, 'Sensitive') ? 'off' : '0';
+                    }
+                    return '<div class="aa-scope' + (pick(s, 'Sensitive') ? ' aa-sens' : '') + '"><label for="Scope_' + esc(key) + '">' + esc(pick(s, 'Label')) + (pick(s, 'Sensitive') ? ' <span class="aa-pill aa-sens">sensitive</span>' : '') + '</label>' +
+                        '<div class="aa-desc">' + esc(pick(s, 'Description')) + '</div>' +
+                        '<select id="Scope_' + esc(key) + '" data-scope="' + esc(key) + '">' + opts.map(function (o) {
+                            return '<option value="' + o[0] + '"' + (o[0] === sel ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+                        }).join('') + '</select></div>';
+                }).join('');
+                say('TokMsg', '');
+                $('TokenForm').scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+
+            $('NewTokenBtn').addEventListener('click', function () { openForm(null); });
+            $('TokCancelBtn').addEventListener('click', function () { $('TokenForm').style.display = 'none'; editing = null; });
+
+            $('TokSaveBtn').addEventListener('click', function () {
+                var scopes = {};
+                all('#TokScopes select').forEach(function (s) {
+                    if (s.value !== 'off') { scopes[s.getAttribute('data-scope')] = parseInt(s.value, 10); }
+                });
+                var days = $('TokDays').value.trim();
+                var body = {
+                    Name: $('TokName').value,
+                    Days: days ? parseInt(days, 10) : null,
+                    Scopes: scopes,
+                    CanPropose: $('TokPropose').checked,
+                    AllowedNetworks: $('TokNets').value.split(/[\s,]+/).filter(Boolean),
+                    RequestsPerMinute: parseInt($('TokRpm').value || '0', 10)
+                };
+                var req = editing ? api('PUT', 'Tokens/' + pick(editing, 'Id'), body) : api('POST', 'Tokens', body);
+                req.then(function (r) {
+                    $('TokenForm').style.display = 'none';
+                    if (!editing) { showSecret(pick(pick(r, 'Token'), 'Name'), pick(r, 'Secret')); }
+                    editing = null;
+                    load();
+                }, function (e) { say('TokMsg', e.message, 'err'); });
+            });
+
+            // ---------------- Audit ----------------
+            function renderAuditTokens() {
+                var sel = $('AuditToken');
+                var cur = sel.value;
+                sel.innerHTML = '<option value="">All tokens</option>' + state.tokens.map(function (t) {
+                    return '<option value="' + esc(pick(t, 'Id')) + '">' + esc(pick(t, 'Name')) + '</option>';
+                }).join('');
+                sel.value = cur;
+            }
+
+            function loadAudit() {
+                var q = 'Audit?skip=' + auditSkip + '&take=100';
+                if ($('AuditOutcome').value) { q += '&outcome=' + encodeURIComponent($('AuditOutcome').value); }
+                if ($('AuditToken').value) { q += '&tokenId=' + encodeURIComponent($('AuditToken').value); }
+                api('GET', q).then(function (r) {
+                    var items = pick(r, 'Items') || [];
+                    $('AuditRows').insertAdjacentHTML('beforeend', items.map(function (e) {
+                        var o = pick(e, 'Outcome');
+                        return '<tr><td>' + esc(when(pick(e, 'Utc'))) + '</td><td>' + esc(pick(e, 'Actor')) + '</td><td><b>' + esc(pick(e, 'Action')) + '</b><br>' + esc(pick(e, 'Detail')) +
+                            '</td><td><span class="aa-pill ' + esc(o) + '">' + esc(o) + '</span></td><td>' + esc(pick(e, 'From')) + '</td></tr>';
+                    }).join(''));
+                    auditSkip += items.length;
+                    var total = pick(r, 'Total') || 0;
+                    $('AuditCount').textContent = 'Showing ' + auditSkip + ' of ' + total;
+                    $('AuditMoreBtn').style.display = auditSkip < total ? '' : 'none';
+                }, function (e) { $('AuditCount').textContent = e.message; });
+            }
+
+            $('AuditMoreBtn').addEventListener('click', loadAudit);
+            ['AuditOutcome', 'AuditToken'].forEach(function (id) {
+                $(id).addEventListener('change', function () { auditSkip = 0; $('AuditRows').innerHTML = ''; loadAudit(); });
+            });
+
+            // ---------------- Settings ----------------
+            function loadSettings() {
+                return ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+                    all('#SettingsForm [data-key]').forEach(function (el) { el.value = c[el.getAttribute('data-key')]; });
+                });
+            }
+
+            $('SettingsForm').addEventListener('submit', function (ev) {
+                ev.preventDefault();
+                Dashboard.showLoadingMsg();
+                // Read the saved settings first, so the pause switch isn't overwritten by an old copy.
+                ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+                    all('#SettingsForm [data-key]').forEach(function (el) {
+                        var k = el.getAttribute('data-key');
+                        c[k] = el.type === 'number' ? Math.max(1, parseInt(el.value || '1', 10)) : el.value;
+                    });
+                    return ApiClient.updatePluginConfiguration(pluginId, c);
+                }).then(function (r) {
+                    Dashboard.processPluginConfigurationUpdateResult(r);
+                    say('SettingsMsg', 'Saved.', 'ok');
+                    load();
+                }, function () { Dashboard.hideLoadingMsg(); say('SettingsMsg', 'Couldn\'t save.', 'err'); });
+                return false;
+            });
+
+            page.addEventListener('pageshow', function () {
+                Dashboard.showLoadingMsg();
+                Promise.all([load(), loadSettings()]).finally(function () { Dashboard.hideLoadingMsg(); });
+            });
+        })();
+    </script>
+</div>
+</body>
+</html>

@@ -1,0 +1,116 @@
+# Agent Access for Jellyfin
+
+Gives AI assistants and scripts their own low-power, revocable access to a Jellyfin server, so they can help diagnose and
+manage it without an administrator API key.
+
+- **Reads are scoped.** Each token reads only what you allow. Basic server, plugin, scheduled-task and library information
+  is allowed by default. Library contents, logs, the activity log, sessions, users, settings, file paths and real user names
+  are each off until you allow them, for the token's lifetime or for a limited time (1 hour, 24 hours, 7 days).
+- **Secrets are always blanked out.** Passwords, API keys, tokens, emails and IP addresses are redacted in everything a token
+  reads, whatever its scopes. Without the user-names scope, user names are replaced by stand-ins such as `user-3f9a`.
+- **Changes need your approval.** A token can't change anything. It can only propose a Jellyfin API call, with a title and
+  a reason. The proposal waits on the plugin's Dashboard page, with a before/after view for settings, and runs only when you
+  press **Approve and run**. It runs from your browser with your own sign-in, so the plugin never holds an administrator key.
+- **Some things can never be proposed:** sign-in, passwords, API keys, first-run setup, backups and the plugin itself.
+  Risky calls (users, restarts, deletes, plugin installs, network settings) carry a warning.
+
+## Security measures
+
+| Measure | What it does |
+| --- | --- |
+| Hashed tokens | Only a SHA-256 fingerprint is stored. The secret is shown once. |
+| Expiry | Every token expires (7 days by default, 30 at most; both adjustable). Extending starts again from today. |
+| Rotate and revoke | Give a token a new secret, or revoke it, in one click. Revoking rejects its waiting proposals. |
+| Kill switch | **Pause all access** refuses every token and blocks approvals until you resume. **Revoke all tokens** ends them for good. |
+| Allowed addresses | Limit a token to IP addresses or ranges, so a copied token is useless elsewhere. |
+| Rate limits | Requests per minute per token, and a 15-minute lockout for an address that sends wrong tokens. |
+| Time-limited scopes | Sensitive scopes can be allowed for a set time. A token can ask for a scope; you decide in the Dashboard. |
+| Header only | Tokens are accepted only in the `X-Agent-Token` header, never in a URL where they could end up in logs. |
+| Audit log | Every request, refusal, proposal and decision, with time, token and address. |
+| One approval per proposal | A proposal can be approved once; proposals expire if nobody decides (72 hours by default). |
+
+## Install
+
+1. In Jellyfin, go to **Dashboard → Plugins → Repositories** and add the KyleRobi catalog:
+   `https://raw.githubusercontent.com/kylerobi/jellyfin-plugin-repo/main/manifest.json`
+   (beta builds are in the KyleRobi Beta catalog: `https://raw.githubusercontent.com/kylerobi/jellyfin-plugin-repo/main/manifest-beta.json`).
+2. Install **Agent Access** from the catalog and restart Jellyfin.
+3. Open **Dashboard → Agent Access** (also in the plugin's settings).
+
+Requires Jellyfin 12.
+
+## Create a token
+
+1. On the **Tokens** tab, press **New token**. Give it a name, an expiry, the scopes it needs and, ideally, the one IP
+   address it will be used from.
+2. Copy the secret that appears. It's shown once.
+3. Save it in a file on the machine that will use it, readable only by that account, rather than pasting it into a chat
+   or a prompt:
+
+   ```sh
+   mkdir -p ~/.config/agent-access
+   nano ~/.config/agent-access/token      # paste the secret, save
+   chmod 600 ~/.config/agent-access/token
+   ```
+
+4. Call the API with [`client/agent-access.sh`](client/agent-access.sh), which reads the token from that file so it never
+   appears in a command line or in output:
+
+   ```sh
+   export AGENT_ACCESS_URL=http://192.168.1.10:8096
+   ./agent-access.sh GET /Help
+   ./agent-access.sh GET /Me
+   ```
+
+## API
+
+All paths are under `/AgentAccess/Api`, with the token in the `X-Agent-Token` header. `GET /AgentAccess/Api/Help` lists
+everything.
+
+| Request | Scope |
+| --- | --- |
+| `GET /Me`, `GET /Help` | any token |
+| `GET /System` | Server status |
+| `GET /Plugins` | Plugins |
+| `GET /Tasks` | Scheduled tasks |
+| `GET /Libraries` | Library overview |
+| `GET /Items?search=&type=&libraryId=&missingPrimary=true&start=0&limit=50` | Library contents |
+| `GET /Logs`, `GET /Logs/{file}?tail=500&contains=error` | Server logs |
+| `GET /Activity?start=0&limit=100&since=` | Activity log |
+| `GET /Sessions` | Active sessions |
+| `GET /Users` | Users |
+| `GET /Config/Server`, `GET /Config/Server/Keys`, `GET /Config/Server/{key}`, `GET /Config/Plugins/{id}` | Settings |
+| `POST /Proposals`, `GET /Proposals`, `GET /Proposals/{id}`, `DELETE /Proposals/{id}` | can propose changes |
+| `POST /ScopeRequests` | any token |
+
+A proposal is a Jellyfin API call:
+
+```json
+{
+  "title": "Turn on hardware decoding for HEVC",
+  "reason": "Transcodes of HEVC files use 100% CPU; the GPU supports HEVC decoding.",
+  "method": "POST",
+  "path": "/System/Configuration/encoding",
+  "body": { "...": "the whole settings object as read from /Config/Server/encoding, with the change" }
+}
+```
+
+To change settings, send the whole object read from `Config` with your edits. Values shown as `__REDACTED__` keep their
+current value when the change runs. The result of an approved call (status and the start of the response, redacted) is
+returned by `GET /Proposals/{id}`.
+
+To ask for a scope:
+
+```json
+{ "scope": "logs", "reason": "To find why the library scan fails.", "hours": 1 }
+```
+
+## Build
+
+```sh
+./build.sh            # uses the .NET 10 SDK container; output in dist/
+```
+
+## Licence
+
+GPL-3.0

@@ -1,0 +1,169 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Jellyfin.Plugin.AgentAccess.Services;
+
+/// <summary>
+/// Decides which Jellyfin API calls may be proposed at all, and which get a warning for the administrator.
+/// Built-in blocks can't be turned off: they cover sign-in, passwords, API keys, first-run setup and this plugin itself.
+/// </summary>
+public static partial class ChangePolicy
+{
+    public const int MaxBodyBytes = 512 * 1024;
+
+    public static readonly string[] Methods = { "POST", "PUT", "DELETE", "PATCH" };
+
+    private static readonly string[] BuiltInBlocks =
+    {
+        "/AgentAccess",
+        "/Auth",
+        "/Startup",
+        "/QuickConnect",
+        "/Users/AuthenticateByName",
+        "/Users/AuthenticateWithQuickConnect",
+        "/Users/ForgotPassword",
+        "/Users/Password",
+        "/Sessions/Logout",
+        "/System/Restore",
+        "/Backup",
+    };
+
+    /// <summary>Returns why the call can't be proposed, or null when it can.</summary>
+    public static string? Refuse(string method, string path, string body, string extraBlocks)
+    {
+        if (!Methods.Contains(method))
+        {
+            return "Method must be POST, PUT, DELETE or PATCH. Reading goes through the token's read endpoints.";
+        }
+
+        if (string.IsNullOrWhiteSpace(path) || !path.StartsWith('/') || path.StartsWith("//", StringComparison.Ordinal) || path.Length > 2000)
+        {
+            return "Path must be a Jellyfin API path starting with a single /, such as /ScheduledTasks/Running/{id}.";
+        }
+
+        var (bare, _) = Split(path);
+        if (!SafePath().IsMatch(bare) || bare.Contains("..", StringComparison.Ordinal) || bare.Contains("/./", StringComparison.Ordinal) || bare.EndsWith("/.", StringComparison.Ordinal))
+        {
+            return "Path contains characters that aren't allowed.";
+        }
+
+        if (path.Contains('#') || path.Contains('\\') || path.Any(char.IsControl))
+        {
+            return "Path contains characters that aren't allowed.";
+        }
+
+        var normal = Normalise(bare);
+        foreach (var block in BuiltInBlocks.Concat(Lines(extraBlocks)))
+        {
+            if (normal.StartsWith(Normalise(block), StringComparison.OrdinalIgnoreCase))
+            {
+                return $"Changes under {block} can never be proposed.";
+            }
+        }
+
+        if (PasswordPath().IsMatch(normal))
+        {
+            return "Password changes can never be proposed.";
+        }
+
+        // Nothing that touches this plugin (its settings, uninstalling or disabling it).
+        var id = Plugin.PluginGuid;
+        if (normal.Contains(id, StringComparison.OrdinalIgnoreCase) || normal.Contains(id.Replace("-", string.Empty, StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase)
+            || Uri.UnescapeDataString(path).Contains(id, StringComparison.OrdinalIgnoreCase))
+        {
+            return "Changes to Agent Access itself can never be proposed.";
+        }
+
+        if (System.Text.Encoding.UTF8.GetByteCount(body) > MaxBodyBytes)
+        {
+            return "Body is too large (512 KB at most).";
+        }
+
+        if (body.Length > 0)
+        {
+            try
+            {
+                using var _ = JsonDocument.Parse(body);
+            }
+            catch (JsonException)
+            {
+                return "Body must be JSON (or empty).";
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>A warning for risky calls, shown in red on the approval card. Null for ordinary ones.</summary>
+    public static string? Warn(string method, string path)
+    {
+        var normal = Normalise(Split(path).Path);
+        if (normal.StartsWith("/users", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Changes a user account or its permissions. Check it doesn't make anyone an administrator or give access you don't expect.";
+        }
+
+        if (normal.StartsWith("/system/shutdown", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Shuts the server down. It won't come back by itself.";
+        }
+
+        if (normal.StartsWith("/system/restart", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Restarts the server. Anyone watching will be interrupted.";
+        }
+
+        if (method == "DELETE")
+        {
+            return "Deletes something. This may not be undoable.";
+        }
+
+        if (normal.StartsWith("/packages", StringComparison.OrdinalIgnoreCase) || normal.StartsWith("/repositories", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Installs software or changes plugin repositories. Only approve sources you trust.";
+        }
+
+        if (normal.StartsWith("/plugins", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        if (normal.StartsWith("/system/configuration/network", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Changes network settings. A mistake can make the server unreachable.";
+        }
+
+        if (normal.StartsWith("/library/virtualfolders", StringComparison.OrdinalIgnoreCase) || normal.StartsWith("/items", StringComparison.OrdinalIgnoreCase) && method == "DELETE")
+        {
+            return "Changes libraries or deletes media.";
+        }
+
+        if (normal.StartsWith("/devices", StringComparison.OrdinalIgnoreCase) || normal.StartsWith("/apikeys", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Changes signed-in devices.";
+        }
+
+        return null;
+    }
+
+    public static (string Path, string Query) Split(string path)
+    {
+        var i = path.IndexOf('?', StringComparison.Ordinal);
+        return i < 0 ? (path, string.Empty) : (path[..i], path[i..]);
+    }
+
+    private static string Normalise(string path)
+    {
+        var p = Uri.UnescapeDataString(path).Replace("//", "/", StringComparison.Ordinal).TrimEnd('/');
+        return p.Length == 0 ? "/" : p;
+    }
+
+    private static IEnumerable<string> Lines(string s) =>
+        (s ?? string.Empty).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(l => l.StartsWith('/'));
+
+    [GeneratedRegex(@"^[A-Za-z0-9/_\-.~]+$")]
+    private static partial Regex SafePath();
+
+    [GeneratedRegex(@"(?i)/password\b|/easypassword\b")]
+    private static partial Regex PasswordPath();
+}

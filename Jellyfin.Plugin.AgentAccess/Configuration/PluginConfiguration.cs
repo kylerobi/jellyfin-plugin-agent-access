@@ -1,0 +1,37 @@
+using MediaBrowser.Model.Plugins;
+
+namespace Jellyfin.Plugin.AgentAccess.Configuration;
+
+/// <summary>
+/// Settings from the Settings tab. Tokens, proposals and the audit log are kept in their own files in the plugin's data
+/// folder, not here.
+/// </summary>
+public class PluginConfiguration : BasePluginConfiguration
+{
+    /// <summary>Kill switch: while on, every token is refused and no proposal can be approved.</summary>
+    public bool Paused { get; set; }
+
+    /// <summary>Expiry offered for new tokens.</summary>
+    public int DefaultTokenDays { get; set; } = 7;
+
+    /// <summary>Longest a token can live before it must be extended or rotated.</summary>
+    public int MaxTokenDays { get; set; } = 30;
+
+    /// <summary>Requests a token may make per minute unless the token sets its own lower limit.</summary>
+    public int RequestsPerMinute { get; set; } = 60;
+
+    /// <summary>Pending proposals are dropped after this long.</summary>
+    public int ProposalExpiryHours { get; set; } = 72;
+
+    /// <summary>Most proposals one token may have waiting at once.</summary>
+    public int MaxPendingPerToken { get; set; } = 20;
+
+    /// <summary>Audit log entries older than this are deleted.</summary>
+    public int AuditRetentionDays { get; set; } = 30;
+
+    /// <summary>Wrong tokens from one address before it's locked out for 15 minutes.</summary>
+    public int FailedAttemptsBeforeLockout { get; set; } = 10;
+
+    /// <summary>Extra API paths that can never be proposed, one per line (prefix match, case-insensitive). Built-in blocks always apply.</summary>
+    public string ExtraBlockedPaths { get; set; } = string.Empty;
+}
