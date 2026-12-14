@@ -509,7 +509,7 @@ public class ServerReader
     public List<PluginAccessInfo> PluginAccess(AgentToken t)
     {
         var self = Guid.Parse(Plugin.PluginGuid);
-        var tick = AgentError.SettingsPage + " → Settings → \"Plugins whose settings tokens may read\" → tick the plugin → Save";
+        var tick = AgentError.SettingsPage + " → Plugin settings tab → tick the plugin (or Allow all); it saves at once";
         return _plugins.Plugins
             .GroupBy(p => p.Id)
             .Select(grp => grp.OrderByDescending(p => p.Instance is not null).ThenByDescending(p => p.Version).First())
@@ -524,7 +524,9 @@ public class ServerReader
 
                 if (!has)
                 {
-                    return new PluginAccessInfo(p.Id, p.Name, false, false, "plugin_has_no_settings", p.Instance is null ? "This plugin isn't loaded (disabled, failed or waiting for a restart)." : "This plugin has no settings to read.", null);
+                    return p.Instance is null
+                        ? new PluginAccessInfo(p.Id, p.Name, false, false, "plugin_not_loaded", "This plugin isn't loaded (disabled, failed to load, or waiting for a restart), so its settings can't be read.", "Dashboard → Plugins → " + p.Name)
+                        : new PluginAccessInfo(p.Id, p.Name, false, false, "plugin_has_no_settings", "This plugin has no settings to read.", null);
                 }
 
                 if (!t.HasScope(Scopes.Config))
@@ -580,7 +582,17 @@ public class ServerReader
         }
 
         var cfg = hasConfig.Configuration;
-        var node = JsonSerializer.SerializeToNode(cfg, cfg.GetType(), SettingsJson);
+        JsonNode? node;
+        try
+        {
+            node = JsonSerializer.SerializeToNode(cfg, cfg.GetType(), SettingsJson);
+        }
+        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or JsonException or ArgumentException)
+        {
+            // Some plugins keep settings that don't convert to JSON (cycles, unusual types).
+            throw new PluginSettingsUnreadableException(ex.GetType().Name);
+        }
+
         // Plugins that keep people's email addresses: first hide every field that names a person or an address
         // (described from the real value, so a mistyped address still shows as INVALID), then the usual rules.
         if (ChangePolicy.IsPersonalDataPlugin(id))
@@ -592,4 +604,13 @@ public class ServerReader
     }
 
     private static string? Truncate(string? s, int max) => s is null || s.Length <= max ? s : s[..max] + "…";
+}
+
+/// <summary>A plugin's settings object couldn't be turned into JSON.</summary>
+public sealed class PluginSettingsUnreadableException : Exception
+{
+    public PluginSettingsUnreadableException(string reason)
+        : base(reason)
+    {
+    }
 }

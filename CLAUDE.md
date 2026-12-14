@@ -46,7 +46,7 @@ To install a test build by hand:
 - Settings-style calls: the page GETs the current object, restores `__REDACTED__` values from it, and shows a diff. Keep that in step with `Redactor.Settings`.
 - Tokens, proposals: `access.json`; audit: `audit.json`, both in the plugin configuration folder `AgentAccess/` (mode 600). Only SHA-256 of a secret is stored.
 - Any agent-supplied text shown on the Dashboard must be escaped (`esc()` / `textContent`).
-- `ChangePolicy.PersonalDataPlugins` (Account Requests, Password Reset) keep email addresses: nothing can be proposed to their API, settings or uninstall, and their settings (readable only if ticked, like any plugin's, via `ReadablePluginSettings`) also go through `Redactor.HideContactFields`. Add any new plugin that stores emails to that list.
+- `ChangePolicy.PersonalDataPlugins` (Account Requests, Password Reset) keep email addresses. They're ordinary plugins (readable when ticked in `ReadablePluginSettings`, ticked by default; proposals allowed like any plugin), except that their settings also go through `Redactor.HideContactFields`. Add any new plugin that stores emails to that list.
 
 ## Testing
 

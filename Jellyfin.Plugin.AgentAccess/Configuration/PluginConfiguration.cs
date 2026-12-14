@@ -38,8 +38,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>
     /// Plugins whose settings tokens with the Settings scope may read, by plugin id, one per line. Others stay hidden.
     /// Plugins that keep email addresses (see ChangePolicy.PersonalDataPlugins) also have every address and user name hidden.
+    /// Those two are allowed by default.
     /// </summary>
-    public string ReadablePluginSettings { get; set; } = string.Empty;
+    public string ReadablePluginSettings { get; set; } = "e7320961a3314df783c5419a2475020b\n74fd02ade01a4833b88bd85d8cf59157";
 
     /// <summary>
     /// Allow proposals that install plugins, add plugin repositories, change scripts/CSS/HTML that the web client loads,

@@ -846,7 +846,7 @@
                         (allowed.indexOf(id) >= 0 ? ' checked' : '') + ' /><span>' + esc(p.Name) +
                         (isPersonal ? ' <span class="aa-meta">(addresses hidden)</span>' : '') + '</span></label>';
                 }).join('');
-                $('PersonalNote').textContent = pluginState.personal.length ? 'Plugins marked "addresses hidden" keep people\'s email addresses. Their addresses and user names are hidden too, and they are left out of Allow all: tick them on their own if you need them read.' : '';
+                $('PersonalNote').textContent = pluginState.personal.length ? 'Plugins marked "addresses hidden" keep people\'s email addresses: when their settings are read, addresses and user names are hidden too.' : '';
                 countPlugins();
             }
 
@@ -867,7 +867,7 @@
 
             $('SetPlugins').addEventListener('change', function (ev) { if (ev.target.matches('input[data-plugin]')) { savePluginChoices(); } });
             $('PluginsAllBtn').addEventListener('click', function () {
-                all('#SetPlugins input[data-plugin]').forEach(function (x) { if (pluginState.personal.indexOf(x.getAttribute('data-plugin')) < 0) { x.checked = true; } });
+                all('#SetPlugins input[data-plugin]').forEach(function (x) { x.checked = true; });
                 savePluginChoices();
             });
             $('PluginsNoneBtn').addEventListener('click', function () {

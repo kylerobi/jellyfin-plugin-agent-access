@@ -51,6 +51,52 @@ public partial class Redactor
         return "__REDACTED:" + string.Join(", ", notes) + "__";
     }
 
+    private static bool IsSecretKey(string key, string value)
+    {
+        if (!SecretName().IsMatch(key) || NotSecretSuffix().IsMatch(key))
+        {
+            return false;
+        }
+
+        // A bare "Key" holding a short word or keystroke (keyboard shortcuts, section keys) isn't a secret.
+        return !(key.Equals("key", StringComparison.OrdinalIgnoreCase) && value.Trim().Length <= 12);
+    }
+
+    private static readonly string[] PublicHosts =
+    {
+        "github.com", "githubusercontent.com", "jsdelivr.net", "unpkg.com", "googleapis.com", "gstatic.com", "jellyfin.org",
+        "themoviedb.org", "tmdb.org", "imdb.com", "omdbapi.com", "thetvdb.com", "trakt.tv", "opensubtitles.com", "opensubtitles.org",
+        "letterboxd.com", "musicbrainz.org", "theaudiodb.com", "fanart.tv", "anilist.co", "youtube.com", "cloudflare.com",
+    };
+
+    private static bool IsPublicHost(string host)
+    {
+        var h = host.Trim().TrimEnd('.').ToLowerInvariant();
+        return PublicHosts.Any(p => h == p || h.EndsWith("." + p, StringComparison.Ordinal));
+    }
+
+    private static string DescribeUrl(string value, Uri uri)
+    {
+        var notes = new List<string> { "url", uri.Scheme };
+        if (!uri.IsDefaultPort)
+        {
+            notes.Add("port " + uri.Port);
+        }
+
+        if (uri.AbsolutePath.Length > 1)
+        {
+            notes.Add("path " + uri.AbsolutePath.TrimEnd('/'));
+        }
+
+        notes.Add(System.Net.IPAddress.TryParse(uri.Host.Trim('[', ']'), out _) ? "host is an IP" : "host is a name");
+        if (value.Trim().Length != value.Length)
+        {
+            notes.Add("SPACES at start or end");
+        }
+
+        return "__REDACTED:" + string.Join(", ", notes).Replace("_", "-", StringComparison.Ordinal) + "__";
+    }
+
     private static string KindFor(string value, string? key)
     {
         if (key is not null && Regex.IsMatch(key, "(?i)domain"))
@@ -163,7 +209,13 @@ public partial class Redactor
                     return v;
                 }
 
-                if (key is not null && SecretName().IsMatch(key))
+                // Version numbers such as 10.11.0.0 look like IP addresses; they aren't.
+                if (key is not null && VersionName().IsMatch(key) && Regex.IsMatch(str, @"^\s*v?\d+(\.\d+){1,4}([-+][\w.]+)?\s*$"))
+                {
+                    return v;
+                }
+
+                if (key is not null && IsSecretKey(key, str))
                 {
                     return JsonValue.Create(Describe(str, key, "secret"));
                 }
@@ -173,9 +225,33 @@ public partial class Redactor
                     return JsonValue.Create(Describe(str, key, "email"));
                 }
 
-                if (IPv4Cidr().IsMatch(str.Trim()) && !IsHarmlessIp(str.Trim().Split('/')[0]))
+                if ((key is null || !VersionName().IsMatch(key)) && IPv4Cidr().IsMatch(str.Trim()) && !IsHarmlessIp(str.Trim().Split('/')[0]))
                 {
                     return JsonValue.Create(Describe(str, key, "ip"));
+                }
+
+                // Jellyfin user ids: a stable stand-in, like user names elsewhere.
+                if (!token.HasScope(Scopes.Users) && key is not null && UserIdName().IsMatch(key) && Guid.TryParse(str, out var uid))
+                {
+                    return JsonValue.Create("__REDACTED:user id, " + Alias(uid) + "__");
+                }
+
+                if (!token.HasScope(Scopes.Usernames) && key is not null && IdentityName().IsMatch(key))
+                {
+                    return JsonValue.Create(Describe(str, key, "name"));
+                }
+
+                if (!token.HasScope(Scopes.Hosts))
+                {
+                    if (Uri.TryCreate(str.Trim(), UriKind.Absolute, out var uri) && uri.Host.Length > 0 && !uri.IsFile && !IsPublicHost(uri.Host))
+                    {
+                        return JsonValue.Create(DescribeUrl(str, uri));
+                    }
+
+                    if (key is not null && HostName().IsMatch(key) && !VersionName().IsMatch(key) && str.Trim().Length > 0 && !str.Contains(' ', StringComparison.Ordinal) && !IsPublicHost(str.Trim()))
+                    {
+                        return JsonValue.Create(Describe(str, key, "host"));
+                    }
                 }
 
                 if (!token.HasScope(Scopes.Paths) && key is not null && PathName().IsMatch(key) && LooksLikePath(str))
@@ -213,7 +289,9 @@ public partial class Redactor
 
                 return arr;
             case JsonValue v when v.TryGetValue<string>(out var str):
-                if (str.Length > 0 && !IsMarker(str) && (str.Contains('@', StringComparison.Ordinal) || str.Contains("%40", StringComparison.OrdinalIgnoreCase) || (key is not null && ContactName().IsMatch(key))))
+                var wholeEmails = str.Split(new[] { ',', ';', ' ', '\n' }, StringSplitOptions.RemoveEmptyEntries).All(x => x.Contains('@', StringComparison.Ordinal) || x.Contains("%40", StringComparison.OrdinalIgnoreCase));
+                var markup = key is not null && MarkupName().IsMatch(key);
+                if (str.Length > 0 && !IsMarker(str) && !markup && (wholeEmails || (key is not null && ContactName().IsMatch(key))))
                 {
                     return JsonValue.Create(Describe(str, key, KindFor(str, key)));
                 }
@@ -262,7 +340,7 @@ public partial class Redactor
     [GeneratedRegex(@"(?i)(password|passwd|secret|token|apikey|api_key|privatekey|private_key|credential|cookie|^key$|accesskey|webhook|certificatepassword)")]
     private static partial Regex SecretName();
 
-    [GeneratedRegex(@"(?i)(e-?mail|address|recipient|sender|^from|from(name|email|address)|^to$|^to[A-Z]|replyto|reply_to|^cc|bcc|user(name)?$|^login$|login(name|user|email)|domains?$|notify)")]
+    [GeneratedRegex(@"(?i)(e-?mail|address|recipient|sender|^from|from(name|email|address)|^to$|^to[A-Z]|replyto|reply_to|^cc|bcc|user(name)?$|^login$|login(name|user|email)|domains?$|notify|host$|server$)")]
     private static partial Regex ContactName();
 
     [GeneratedRegex(@"^__REDACTED(:[^_]*)?__$")]
@@ -270,6 +348,24 @@ public partial class Redactor
 
     [GeneratedRegex(@"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}$")]
     private static partial Regex StrictEmail();
+
+    [GeneratedRegex(@"(?i)(method|name|attribute|type|mode|enabled|format|field|header|length|count|position|size|policy|style|label)$")]
+    private static partial Regex NotSecretSuffix();
+
+    [GeneratedRegex(@"(?i)version")]
+    private static partial Regex VersionName();
+
+    [GeneratedRegex(@"(?i)user_?ids?$")]
+    private static partial Regex UserIdName();
+
+    [GeneratedRegex(@"(?i)(user(name)?$|^login$|loginname|binduser|binddn|accountname|(from|sender)name$)")]
+    private static partial Regex IdentityName();
+
+    [GeneratedRegex(@"(?i)(host(name)?$|server$|domain$|basedn$|^dn$|searchbase$)")]
+    private static partial Regex HostName();
+
+    [GeneratedRegex(@"(?i)(css|html|template|body|script|style)$")]
+    private static partial Regex MarkupName();
 
     [GeneratedRegex(@"(?i)(path|folder|directory|location)")]
     private static partial Regex PathName();

@@ -14,9 +14,9 @@ public static partial class ChangePolicy
     public static readonly string[] Methods = { "POST", "PUT", "DELETE", "PATCH" };
 
     /// <summary>
-    /// Plugins that keep people's email addresses or mail settings. Nothing can be proposed to their API, their settings,
-    /// or to uninstall them, whatever a token's scopes or the Settings tab say. Their settings can be read only if ticked
-    /// in Settings, and then every address, user name and sender/recipient field is blanked (Redactor.HideContactFields).
+    /// Plugins that keep people's email addresses or mail settings. They're treated like any other plugin, except that
+    /// when their settings are read every address, user name and sender/recipient field is also hidden
+    /// (Redactor.HideContactFields). Emails and keys are redacted everywhere anyway.
     /// </summary>
     public static readonly IReadOnlyList<(Guid Id, string Name, string ApiPrefix)> PersonalDataPlugins = new[]
     {
@@ -77,14 +77,6 @@ public static partial class ChangePolicy
         if (PasswordPath().IsMatch(normal))
         {
             return "Password changes can never be proposed.";
-        }
-
-        foreach (var (pid, name, prefix) in PersonalDataPlugins)
-        {
-            if (normal.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || MentionsGuid(path, pid))
-            {
-                return $"{name} keeps people's email addresses, so nothing can be proposed to it.";
-            }
         }
 
         // Nothing that touches this plugin (its settings, uninstalling or disabling it).

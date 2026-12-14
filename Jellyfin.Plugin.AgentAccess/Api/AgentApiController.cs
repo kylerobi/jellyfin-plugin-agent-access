@@ -65,7 +65,7 @@ public class AgentApiController : ControllerBase
                 a.Reason,
                 a.AdminSetting,
                 ContactFieldsHidden = ChangePolicy.IsPersonalDataPlugin(a.Id),
-                CanPropose = !ChangePolicy.IsPersonalDataPlugin(a.Id) && a.Id != Guid.Parse(Plugin.PluginGuid),
+                CanPropose = a.Id != Guid.Parse(Plugin.PluginGuid),
             }),
         };
     }
@@ -205,15 +205,32 @@ public class AgentApiController : ControllerBase
         var access = _reader.PluginAccess(Token).First(a => a.Id == match.Value.Id);
         if (!access.SettingsReadable)
         {
-            return StatusCode(403, AgentError.Make(
+            return StatusCode(access.Code is "plugin_not_loaded" or "plugin_has_no_settings" ? 404 : 403, AgentError.Make(
                 access.Code,
                 access.Reason,
                 access.AdminSetting,
+                next: access.Code switch
+                {
+                    "plugin_settings_this_plugin" => "Not readable by design. Use /Me for this token's own settings and access.",
+                    "plugin_settings_not_ticked" => "Ask with POST /AgentAccess/Api/ScopeRequests {\"pluginId\":\"" + match.Value.Id.ToString("D") + "\",\"reason\":\"...\"}",
+                    "scope_missing" => "Ask with POST /AgentAccess/Api/ScopeRequests {\"scope\":\"config\",\"reason\":\"...\"}",
+                    _ => null,
+                },
+                received:
                 new { raw = id, matchedId = match.Value.Id.ToString("D"), matchedName = match.Value.Name },
                 extra: new Dictionary<string, object?> { ["readablePlugins"] = _reader.PluginAccess(Token).Where(a => a.SettingsReadable).Select(a => new { id = a.Id.ToString("D"), name = a.Name }) }));
         }
 
-        var node = _reader.PluginConfig(Token, match.Value.Id);
+        System.Text.Json.Nodes.JsonNode? node;
+        try
+        {
+            node = _reader.PluginConfig(Token, match.Value.Id);
+        }
+        catch (PluginSettingsUnreadableException ex)
+        {
+            return StatusCode(500, AgentError.Make("plugin_settings_unreadable", "This plugin's settings couldn't be converted to JSON (" + ex.Message + "). It's a limit of how that plugin stores them, not a permission.", received: new { matchedId = match.Value.Id.ToString("D"), matchedName = match.Value.Name }));
+        }
+
         return node is null
             ? NotFound(AgentError.Make("plugin_settings_unavailable", "That plugin isn't loaded, so its settings can't be read.", received: new { matchedId = match.Value.Id.ToString("D"), matchedName = match.Value.Name }))
             : Json(node);
