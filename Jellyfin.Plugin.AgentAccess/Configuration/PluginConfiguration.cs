@@ -11,6 +11,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Kill switch: while on, every token is refused and no proposal can be approved.</summary>
     public bool Paused { get; set; }
 
+    /// <summary>Show administrators how many proposals are waiting, on their avatar and in the profile menu.</summary>
+    public bool ShowWaitingBadge { get; set; } = true;
+
     /// <summary>Expiry offered for new tokens.</summary>
     public int DefaultTokenDays { get; set; } = 7;
 

@@ -141,7 +141,8 @@
             <!-- ============ Settings ============ -->
             <div class="aa-tab" data-tab="settings">
                 <form id="SettingsForm">
-                    <div class="aa-row">
+                    <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="SetBadge" data-key="ShowWaitingBadge" /><span>Show administrators how many proposals are waiting, on their avatar and in the profile menu</span></label>
+                    <div class="aa-row" style="margin-top:1em">
                         <div class="aa-field"><label for="SetDefaultDays">New tokens expire after (days)</label><input type="number" id="SetDefaultDays" min="1" data-key="DefaultTokenDays" /></div>
                         <div class="aa-field"><label for="SetMaxDays">Longest a token can last (days)</label><input type="number" id="SetMaxDays" min="1" data-key="MaxTokenDays" /><div class="fieldDescription">Extending a token starts again from today, up to this.</div></div>
                         <div class="aa-field"><label for="SetRpm">Requests per minute per token</label><input type="number" id="SetRpm" min="1" data-key="RequestsPerMinute" /></div>
@@ -227,6 +228,7 @@
                     renderHistory();
                     renderTokens();
                     renderAuditTokens();
+                    if (window.AgentAccessRefreshBadge) { window.AgentAccessRefreshBadge(); }
                 }, function (e) { say('WaitingMsg', e.message, 'err'); });
             }
 
@@ -639,7 +641,9 @@
             // ---------------- Settings ----------------
             function loadSettings() {
                 return ApiClient.getPluginConfiguration(pluginId).then(function (c) {
-                    all('#SettingsForm [data-key]').forEach(function (el) { el.value = c[el.getAttribute('data-key')]; });
+                    all('#SettingsForm [data-key]').forEach(function (el) {
+                        if (el.type === 'checkbox') { el.checked = !!c[el.getAttribute('data-key')]; } else { el.value = c[el.getAttribute('data-key')]; }
+                    });
                 });
             }
 
@@ -650,7 +654,7 @@
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
                     all('#SettingsForm [data-key]').forEach(function (el) {
                         var k = el.getAttribute('data-key');
-                        c[k] = el.type === 'number' ? Math.max(1, parseInt(el.value || '1', 10)) : el.value;
+                        c[k] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Math.max(1, parseInt(el.value || '1', 10)) : el.value;
                     });
                     return ApiClient.updatePluginConfiguration(pluginId, c);
                 }).then(function (r) {

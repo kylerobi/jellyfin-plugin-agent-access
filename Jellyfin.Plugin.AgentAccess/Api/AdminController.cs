@@ -44,6 +44,14 @@ public class AdminController : ControllerBase
         Marker = Redactor.Marker,
     };
 
+    /// <summary>For the avatar badge: how many proposals are waiting.</summary>
+    [HttpGet("Waiting")]
+    public object Waiting()
+    {
+        Response.Headers.CacheControl = "no-store";
+        return new { Count = _store.PendingCount(), Config.Paused };
+    }
+
     // ---------------- Kill switch ----------------
 
     [HttpPost("Pause")]

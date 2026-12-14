@@ -14,6 +14,13 @@ manage it without an administrator API key.
 - **Some things can never be proposed:** sign-in, passwords, API keys, first-run setup, backups and the plugin itself.
   Risky calls (users, restarts, deletes, plugin installs, network settings) carry a warning.
 
+## Waiting badge
+
+Administrators see how many proposals are waiting as a small numbered badge on their avatar, and as an
+**Agent Access (N waiting)** entry in the profile menu that opens the approval page. It takes the avatar's bottom-right
+corner and uses its own class names, so it sits alongside other plugins that badge the avatar or add menu entries (such as
+Plugin Update Notifier). Turn it off in **Settings**.
+
 ## Security measures
 
 | Measure | What it does |
