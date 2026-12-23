@@ -791,7 +791,7 @@
                     return;
                 }
                 if (act === 'rotate') {
-                    if (!window.confirm('Give "' + pick(t, 'Name') + '" a new secret? The current one stops working at once.')) { return; }
+                    if (!window.confirm('Give "' + pick(t, 'Name') + '" a new secret? ' + (tokenState(t) === 'Expired' ? 'It will also become active again with a fresh default lifetime.' : 'The current one stops working at once.'))) { return; }
                     api('POST', 'Tokens/' + id + '/Rotate').then(function (r) { showSecret(pick(pick(r, 'Token'), 'Name'), pick(r, 'Secret')); load(); }, function (e) { say('TokensMsg', e.message, 'err'); });
                 } else if (act === 'revoke') {
                     if (!window.confirm('Revoke "' + pick(t, 'Name') + '"? It stops working at once and can\'t be turned back on.')) { return; }

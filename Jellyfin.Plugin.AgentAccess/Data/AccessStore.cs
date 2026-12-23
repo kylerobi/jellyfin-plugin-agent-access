@@ -83,14 +83,18 @@ public class AccessStore
         }
     }
 
-    /// <summary>Gives a token a new secret. The old one stops working at once.</summary>
-    public string? Rotate(Guid id)
+    /// <summary>Gives a token a new secret. The old one stops working at once. An expired token gets <paramref name="renewedExpiry"/> so it works again.</summary>
+    public string? Rotate(Guid id, DateTime? renewedExpiry = null)
     {
         var secret = NewSecret();
         var t = UpdateToken(id, t =>
         {
             t.Hash = HashOf(secret);
             t.Hint = secret[..(SecretPrefix.Length + 4)];
+            if (renewedExpiry is { } until && t.ExpiresUtc <= DateTime.UtcNow)
+            {
+                t.ExpiresUtc = until;
+            }
         });
         return t is null ? null : secret;
     }
