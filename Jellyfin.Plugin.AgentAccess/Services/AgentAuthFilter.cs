@@ -164,7 +164,7 @@ public class AgentAuthFilter : IAsyncAuthorizationFilter, IAsyncActionFilter
         }
         else if (token.ExpiresUtc <= DateTime.UtcNow)
         {
-            refusal = "This token has expired. Ask the server administrator to extend or rotate it.";
+            refusal = "This token has expired. Ask the server administrator to extend it or make a new secret for it.";
             code = "token_expired";
             setting = AgentError.SettingsPage + " → Tokens → Edit (expiry)";
             status = 401;

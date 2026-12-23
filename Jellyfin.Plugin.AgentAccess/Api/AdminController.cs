@@ -151,14 +151,17 @@ public class AdminController : ControllerBase
     [HttpPost("Tokens/{id}/Rotate")]
     public IActionResult Rotate([FromRoute] Guid id)
     {
-        var secret = _store.Rotate(id);
+        // An expired token comes back to life with a fresh default lifetime; revoked ones stay revoked.
+        var renewed = DateTime.UtcNow.AddDays(Math.Clamp(Config.DefaultTokenDays, 1, Math.Max(1, Config.MaxTokenDays)));
+        var wasExpired = _store.Token(id) is { } before && before.ExpiresUtc <= DateTime.UtcNow;
+        var secret = _store.Rotate(id, renewed);
         if (secret is null)
         {
             return NotFound(new { error = "No such token." });
         }
 
         var t = _store.Token(id)!;
-        _audit.Add(Actor, id, "rotate-token", t.Name, "info", From);
+        _audit.Add(Actor, id, "rotate-token", wasExpired ? $"{t.Name} (was expired; now expires {t.ExpiresUtc:u})" : t.Name, "info", From);
         return Ok(new { Token = ForAdmin(t), Secret = secret });
     }
 
