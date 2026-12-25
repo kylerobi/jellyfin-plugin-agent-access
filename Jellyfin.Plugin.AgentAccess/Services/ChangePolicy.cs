@@ -16,6 +16,8 @@ public static partial class ChangePolicy
 
     public static readonly Guid PasswordResetId = Guid.Parse("74fd02ad-e01a-4833-b88b-d85d8cf59157");
 
+    public static readonly Guid EmailHubId = Guid.Parse("e78845b2-a6c7-4435-8fee-010c030069be");
+
     /// <summary>
     /// Plugins that keep people's email addresses or mail settings. They're treated like any other plugin, except that
     /// when their settings are read every address, user name and sender/recipient field is also hidden
@@ -25,6 +27,7 @@ public static partial class ChangePolicy
     {
         (Guid.Parse("e7320961-a331-4df7-83c5-419a2475020b"), "Account Requests", "/AccountRequests"),
         (PasswordResetId, "Password Reset", "/PasswordReset"),
+        (EmailHubId, "Email Hub", "/EmailHub"),
     };
 
     public static bool IsPersonalDataPlugin(Guid id) => PersonalDataPlugins.Any(p => p.Id == id);

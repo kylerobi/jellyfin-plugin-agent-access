@@ -214,7 +214,7 @@ was last used. The buttons:
 
 Choose which plugins' settings tokens can read. A token needs two things: the **Settings** scope, and the plugin
 ticked here. Changes save at once. **Allow all** and **Clear all** do what they say. Plugins that keep people's email
-addresses (Account Requests, Password Reset) are marked *addresses hidden* and get extra hiding (see
+addresses (Account Requests, Password Reset, Email Hub) are marked *addresses hidden* and get extra hiding (see
 [What is always hidden](#what-is-always-hidden)). They are ticked by default. Agent Access's own settings can never be
 read.
 
@@ -299,7 +299,7 @@ And unless the token has the matching scope:
 | Mail, directory and other server host names | `__REDACTED:host, set__` | `hosts` |
 | File and folder paths | `[data-folder]`, `[log-folder]`, `[library:Movies]/…` in text; `__REDACTED:path, set__` in settings | `paths` |
 
-Plugins that keep people's email addresses (Account Requests, Password Reset) also hide user names, sender names,
+Plugins that keep people's email addresses (Account Requests, Password Reset, Email Hub) also hide user names, sender names,
 recipients and mail servers in their settings. Emails written inside their templates and CSS are hidden, and the
 rest of the text is left as it is.
 
