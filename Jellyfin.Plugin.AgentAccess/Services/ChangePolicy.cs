@@ -14,6 +14,8 @@ public static partial class ChangePolicy
 
     public static readonly string[] Methods = { "POST", "PUT", "DELETE", "PATCH" };
 
+    public static readonly Guid PasswordResetId = Guid.Parse("74fd02ad-e01a-4833-b88b-d85d8cf59157");
+
     /// <summary>
     /// Plugins that keep people's email addresses or mail settings. They're treated like any other plugin, except that
     /// when their settings are read every address, user name and sender/recipient field is also hidden
@@ -22,7 +24,7 @@ public static partial class ChangePolicy
     public static readonly IReadOnlyList<(Guid Id, string Name, string ApiPrefix)> PersonalDataPlugins = new[]
     {
         (Guid.Parse("e7320961-a331-4df7-83c5-419a2475020b"), "Account Requests", "/AccountRequests"),
-        (Guid.Parse("74fd02ad-e01a-4833-b88b-d85d8cf59157"), "Password Reset", "/PasswordReset"),
+        (PasswordResetId, "Password Reset", "/PasswordReset"),
     };
 
     public static bool IsPersonalDataPlugin(Guid id) => PersonalDataPlugins.Any(p => p.Id == id);
@@ -350,8 +352,9 @@ public static partial class ChangePolicy
     [GeneratedRegex(@"^\?[\x21-\x7E]*$")]
     private static partial Regex SafeQuery();
 
-    // POST /Users/New; Password Reset's "set this user's reset address", "send a reset link" and "my own address".
-    [GeneratedRegex(@"(?i)^/Users/New$|^/PasswordReset/(Users/[^/]+/(Email|Send)|Me/)")]
+    // POST /Users/New; Password Reset's "set this user's reset address", "send a reset link", "my own address" and
+    // "use this address from Seerr".
+    [GeneratedRegex(@"(?i)^/Users/New$|^/PasswordReset/(Users/[^/]+/(Email|Send)|Me/|Seerr/Sync)")]
     private static partial Regex AccountTakeoverPath();
 
     [GeneratedRegex(@"^[A-Za-z0-9/_\-.~ ]+$")]

@@ -719,6 +719,37 @@ public class ServerReader
         return null;
     }
 
+    /// <summary>
+    /// Password Reset settings that decide where reset links go or who can see them on the way. Whoever controls one of
+    /// them could reset someone's password.
+    /// </summary>
+    private static readonly HashSet<string> ResetLinkSettings = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "PublicUrl", "SmtpHost", "SmtpPort", "SmtpUseTls", "SeerrUrl", "SeerrSync", "UseSeerrEmail", "ResetBody", "AdminResetToLog", "AllowAdmins"
+    };
+
+    /// <summary>A warning when a proposal changes one of those settings, or null.</summary>
+    public string? ResetLinkRisk(string method, string path, string body)
+    {
+        var m = PluginPath.Match(ChangePolicy.Normalise(ChangePolicy.Split(path).Path));
+        if (!m.Success || method == "DELETE" || !Guid.TryParse(m.Groups[1].Value, out var id) || id != ChangePolicy.PasswordResetId
+            || ChangePolicy.Parse(body) is not JsonObject proposed)
+        {
+            return null;
+        }
+
+        var config = (_plugins.Plugins.FirstOrDefault(x => x.Id == id)?.Instance as MediaBrowser.Common.Plugins.IHasPluginConfiguration)?.Configuration;
+        var current = config is null ? null : JsonSerializer.SerializeToNode(config, config.GetType(), SettingsJson) as JsonObject;
+        var changed = proposed
+            .Where(kv => ResetLinkSettings.Contains(kv.Key) && !Redactor.IsMarker(kv.Value?.ToString()))
+            .Where(kv => !string.Equals(kv.Value?.ToString() ?? string.Empty, current?.FirstOrDefault(x => x.Key.Equals(kv.Key, StringComparison.OrdinalIgnoreCase)).Value?.ToString() ?? string.Empty, StringComparison.Ordinal))
+            .Select(kv => ResetLinkSettings.First(k => k.Equals(kv.Key, StringComparison.OrdinalIgnoreCase)))
+            .Distinct().ToList();
+        return changed.Count == 0
+            ? null
+            : "Changes where password reset links go or who can see them (" + string.Join(", ", changed) + "). A wrong value here could let someone else reset passwords, so check each one.";
+    }
+
     private string CurrentEncoderPath()
     {
         var enc = _config.GetConfiguration("encoding");
