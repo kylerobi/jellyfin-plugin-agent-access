@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.0.5.152",
+        "changelog": "- Changes to Email Hub's mail server, or to whether Password Reset uses it, now show the red password reset warning.\n- Email Hub's settings get the same extra hiding of addresses as Account Requests and Password Reset.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-1.0.5.152/agent-access_1.0.5.152.zip",
+        "checksum": "f3628f641eda889fd01b6796be729261",
+        "timestamp": "2026-12-25T09:02:16Z"
+      },
+      {
         "version": "1.0.3.151",
         "changelog": "- Giving an expired token a new secret now makes it active again, with a fresh default lifetime.",
         "targetAbi": "12.0.0.0",
