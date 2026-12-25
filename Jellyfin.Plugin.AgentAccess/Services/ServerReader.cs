@@ -725,25 +725,29 @@ public class ServerReader
     /// </summary>
     private static readonly HashSet<string> ResetLinkSettings = new(StringComparer.OrdinalIgnoreCase)
     {
-        "PublicUrl", "SmtpHost", "SmtpPort", "SmtpUseTls", "SeerrUrl", "SeerrSync", "UseSeerrEmail", "ResetBody", "AdminResetToLog", "AllowAdmins"
+        "PublicUrl", "SmtpHost", "SmtpPort", "SmtpUseTls", "SeerrUrl", "SeerrSync", "UseSeerrEmail", "ResetBody", "AdminResetToLog", "AllowAdmins", "UseEmailHub"
     };
+
+    /// <summary>The same for Email Hub, whose mail server Password Reset can send through.</summary>
+    private static readonly HashSet<string> EmailHubLinkSettings = new(StringComparer.OrdinalIgnoreCase) { "SmtpHost", "SmtpPort", "SmtpUseTls" };
 
     /// <summary>A warning when a proposal changes one of those settings, or null.</summary>
     public string? ResetLinkRisk(string method, string path, string body)
     {
         var m = PluginPath.Match(ChangePolicy.Normalise(ChangePolicy.Split(path).Path));
-        if (!m.Success || method == "DELETE" || !Guid.TryParse(m.Groups[1].Value, out var id) || id != ChangePolicy.PasswordResetId
+        if (!m.Success || method == "DELETE" || !Guid.TryParse(m.Groups[1].Value, out var id) || (id != ChangePolicy.PasswordResetId && id != ChangePolicy.EmailHubId)
             || ChangePolicy.Parse(body) is not JsonObject proposed)
         {
             return null;
         }
 
+        var watched = id == ChangePolicy.EmailHubId ? EmailHubLinkSettings : ResetLinkSettings;
         var config = (_plugins.Plugins.FirstOrDefault(x => x.Id == id)?.Instance as MediaBrowser.Common.Plugins.IHasPluginConfiguration)?.Configuration;
         var current = config is null ? null : JsonSerializer.SerializeToNode(config, config.GetType(), SettingsJson) as JsonObject;
         var changed = proposed
-            .Where(kv => ResetLinkSettings.Contains(kv.Key) && !Redactor.IsMarker(kv.Value?.ToString()))
+            .Where(kv => watched.Contains(kv.Key) && !Redactor.IsMarker(kv.Value?.ToString()))
             .Where(kv => !string.Equals(kv.Value?.ToString() ?? string.Empty, current?.FirstOrDefault(x => x.Key.Equals(kv.Key, StringComparison.OrdinalIgnoreCase)).Value?.ToString() ?? string.Empty, StringComparison.Ordinal))
-            .Select(kv => ResetLinkSettings.First(k => k.Equals(kv.Key, StringComparison.OrdinalIgnoreCase)))
+            .Select(kv => watched.First(k => k.Equals(kv.Key, StringComparison.OrdinalIgnoreCase)))
             .Distinct().ToList();
         return changed.Count == 0
             ? null
