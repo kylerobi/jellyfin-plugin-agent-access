@@ -379,6 +379,8 @@ public class AgentApiController : ControllerBase
                 noticed.Add(label + codeRisk);
             }
 
+            var resetRisk = _reader.ResetLinkRisk(method, path, json);
+
             if (json.Contains("__REDACTED", StringComparison.Ordinal))
             {
                 noticed.Add(label + "Reuses saved values that are hidden from the agent (passwords, keys, addresses). Your browser fills them in from the current settings; the agent never sees them.");
@@ -427,6 +429,7 @@ public class AgentApiController : ControllerBase
                 Body = json,
                 Warning = codeRisk is not null ? "Runs new code or grants full control: " + codeRisk + " Read the whole body below before approving."
                     : harm is not null ? "Destructive: " + harm
+                    : resetRisk is not null ? resetRisk
                     : ChangePolicy.Warn(method, path),
             });
         }
