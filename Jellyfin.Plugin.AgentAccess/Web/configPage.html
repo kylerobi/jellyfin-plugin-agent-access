@@ -314,6 +314,26 @@
             // Hidden values read as __REDACTED__ or __REDACTED:what it was__.
             function isMarker(v) { return typeof v === 'string' && /^__REDACTED(:[^_]*)?__$/.test(v); }
 
+            // A blanked-out value inside longer text, such as [redacted-host] in a link.
+            var PLACEHOLDER = /\[redacted(?:-[a-z]+)?\]/;
+            var PLACEHOLDER_ALL = /\[redacted(?:-[a-z]+)?\]/g;
+            function hasPlaceholder(v) { return typeof v === 'string' && PLACEHOLDER.test(v); }
+
+            // Puts the real text back where the proposal sends a text with such placeholders. The text around the
+            // placeholders has to match the current text from start to end, so the placeholders stand for what is
+            // really there; if the agent changed the text around them, null is returned and nothing is filled in.
+            function restoreInText(proposed, current) {
+                if (typeof current !== 'string') { return null; }
+                var parts = proposed.split(PLACEHOLDER_ALL);
+                var esc2 = function (t) { return t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); };
+                var re;
+                try { re = new RegExp('^' + parts.map(esc2).join('([^\\s"\'<>]+?)') + '$'); } catch (e) { return null; }
+                var m = re.exec(current);
+                if (!m) { return null; }
+                var i = 0;
+                return proposed.replace(PLACEHOLDER_ALL, function () { i++; return m[i]; });
+            }
+
             // Puts the server's current value back wherever the proposal sends a redaction marker.
             // Returns the list of paths it couldn't fill in.
             function restoreSecrets(proposed, current, path, missing) {
@@ -323,6 +343,9 @@
                     var cur = current && typeof current === 'object' ? current[k] : undefined;
                     if (isMarker(proposed[k])) {
                         if (cur === undefined) { missing.push(here.slice(1)); } else { proposed[k] = cur; }
+                    } else if (hasPlaceholder(proposed[k])) {
+                        var back = restoreInText(proposed[k], cur);
+                        if (back === null) { missing.push(here.slice(1)); } else { proposed[k] = back; }
                     } else {
                         restoreSecrets(proposed[k], cur, here, missing);
                     }
@@ -357,7 +380,7 @@
                 var raw = pick(p, 'Body') || '';
                 if (!raw) { return { body: '', proposed: null }; }
                 var proposed = JSON.parse(raw);
-                if (raw.indexOf('__REDACTED') >= 0) {
+                if (raw.indexOf('__REDACTED') >= 0 || PLACEHOLDER.test(raw)) {
                     var missing = restoreSecrets(proposed, current, '', []);
                     if (missing.length) { throw new Error('The proposal sends hidden values that couldn\'t be matched to current settings: ' + missing.join(', ')); }
                 }
@@ -517,8 +540,10 @@
                         var pretty = raw;
                         try { pretty = JSON.stringify(JSON.parse(raw), null, 2); } catch (e) { }
                         out += '<details' + (current === null || /^Runs new code/.test(pick(st, 'Warning') || '') ? ' open' : '') + '><summary>Body sent</summary><pre class="aa-json">' + esc(showHidden(pretty)) + '</pre></details>';
-                        if (/\[redacted(-[a-z]+)?\]/.test(raw)) {
-                            out += '<div class="aa-cautionbox">The body contains a blanked-out value (such as [redacted-host]) inside some text. Approving would save that placeholder text. Ask for the hosts, paths or usernames scope if the agent needs to edit text that holds such values.</div>';
+                        var shown = raw;
+                        try { shown = JSON.stringify(prepareBody(st, current).proposed); } catch (e) { shown = raw; }
+                        if (PLACEHOLDER.test(shown)) {
+                            out += '<div class="aa-cautionbox">The body contains a blanked-out value (such as [redacted-host]) inside some text. Approving would save that placeholder text, because the text around it doesn\'t match what is saved now. Ask for the hosts, paths or usernames scope if the agent needs to edit text that holds such values.</div>';
                         }
                     } else {
                         out += '<div class="aa-meta">No body.</div>';
