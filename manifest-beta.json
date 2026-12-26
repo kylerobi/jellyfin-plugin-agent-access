@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.0.7.158",
+        "changelog": "- New: tests. An assistant can now ask to run read-only checks on your server. The card lists every check and what comes back, the full answers never reach the assistant, and History shows exactly what was sent back.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-1.0.7.158/agent-access_1.0.7.158.zip",
+        "checksum": "e79be70e23cc1cbca3ef994a68a52837",
+        "timestamp": "2026-12-26T23:35:04Z"
+      },
+      {
         "version": "1.0.6.155",
         "changelog": "- Approving a change that keeps text containing a hidden server address (such as a link in the sign-in text) now keeps the real address instead of saving a blanked-out placeholder.",
         "targetAbi": "12.0.0.0",
