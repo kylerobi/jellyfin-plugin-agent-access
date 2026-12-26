@@ -331,6 +331,17 @@ public class AdminController : ControllerBase
         string? refusal = null;
         foreach (var step in running.AllSteps())
         {
+            if (running.IsTest)
+            {
+                refusal = TestRunner.RefuseStep(step.Method, step.Path, Config.ExtraBlockedPaths);
+                if (refusal is not null)
+                {
+                    break;
+                }
+
+                continue;
+            }
+
             refusal = ChangePolicy.Refuse(step.Method, step.Path, step.Body, Config.ExtraBlockedPaths);
             if (refusal is null && _reader.CodeRisk(step.Method, step.Path, step.Body) is { } risk && !ServerReader.CodeChangeAllowed(Config, step.Method, step.Path, risk))
             {
@@ -395,6 +406,11 @@ public class AdminController : ControllerBase
         }
         var stepCount = prop?.Steps.Count ?? 0;
         var results = body.Steps ?? new List<ResultBody>();
+        if (prop is { IsTest: true })
+        {
+            return TestResult(id, prop, token, bare, body, results);
+        }
+
         var ok = stepCount > 1
             ? results.Count == stepCount && results.All(r => r.Status is >= 200 and < 300)
             : body.Status is >= 200 and < 300;
@@ -418,6 +434,41 @@ public class AdminController : ControllerBase
 
         var doneWhat = p.Steps.Count > 1 ? $"{results.Count(r => r.Status is >= 200 and < 300)} of {p.Steps.Count} steps" : $"{p.Method} {ChangePolicy.Split(p.Path).Path}";
         _audit.Add(Actor, p.TokenId, ok ? "done" : "failed", $"{doneWhat} -> {body.Status}", ok ? "allowed" : "error", From);
+        return Ok(p);
+    }
+
+    /// <summary>
+    /// A test's answers are reduced here: the checks run on the real answer, then only their outcomes and the values the
+    /// agent asked for (redacted) are kept. The answers themselves are never stored.
+    /// </summary>
+    private IActionResult TestResult(Guid id, Proposal prop, AgentToken? token, AgentToken bare, ResultBody body, List<ResultBody> results)
+    {
+        string Hide(string s) => _redact.Text(s, bare);
+        var ran = results.Count > 0 ? results : new List<ResultBody> { body };
+        var ok = ran.Count == prop.Steps.Count && ran.All(r => r.Status is >= 200 and < 300);
+        var p = _store.Transition(id, ProposalStatus.Running, x =>
+        {
+            var passed = 0;
+            var total = 0;
+            for (var i = 0; i < x.Steps.Count; i++)
+            {
+                if (i < ran.Count)
+                {
+                    TestRunner.Evaluate(x.Steps[i], ran[i].Status, ran[i].Body, Hide);
+                    passed += x.Steps[i].CheckResults!.Count(r => r.StartsWith("PASS", StringComparison.Ordinal));
+                    total += x.Steps[i].CheckResults!.Count;
+                }
+            }
+
+            var summary = $"{passed} of {total} checks passed" + (ok ? "." : "; not every step could be run.");
+            Finish(x, ok, ran.LastOrDefault()?.Status, summary);
+        });
+        if (p is null)
+        {
+            return Conflict(new { error = "This proposal isn't running." });
+        }
+
+        _audit.Add(Actor, p.TokenId, ok ? "done" : "failed", $"test: {p.Result}", ok ? "allowed" : "error", From);
         return Ok(p);
     }
 

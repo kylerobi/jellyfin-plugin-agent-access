@@ -743,6 +743,40 @@ The response is the stored proposal:
 }
 ```
 
+### Tests: checking something without seeing the answer
+
+A test is a proposal that only reads. You approve it like any other, your browser makes the GET calls, and the answers
+stay in your browser and on the server for a moment: they are never stored and never sent to the agent. The agent gets
+back one PASS/FAIL line per check and the values it asked for (still redacted), nothing else.
+
+```json
+{
+  "test": true,
+  "title": "Check that Email Hub is active",
+  "description": "Reads the plugin list and checks that Email Hub is installed and active.",
+  "reason": "Approval emails fail; I need to know whether the plugin that sends them is running.",
+  "sensitiveInfo": [ "Plugin names and versions" ],
+  "receives": [ "Whether the first plugin in the list is active, and its version" ],
+  "steps": [
+    {
+      "description": "Reads the installed plugins.",
+      "method": "GET",
+      "path": "/Plugins",
+      "checks": [ { "path": "length", "op": "min", "value": "1" }, { "path": "[0].Status", "op": "equals", "value": "Active" } ],
+      "returns": [ "[0].Version" ]
+    }
+  ]
+}
+```
+
+- Every step must be a GET, and every step needs at least one check or returned value. At most 10 of each per step.
+- Checks: `exists`, `missing`, `equals`, `notEquals`, `min`, `max`, `contains`, `notContains`. Paths look like
+  `Items[0].Name` or `Plugins.length`; an empty path checks the HTTP status.
+- Paths that look like passwords, keys or tokens are refused, and so are log contents and anything under
+  `/Auth`, sign-in or setup.
+- The card lists the checks and values in words, and `receives` says in plain words what comes back. After the run,
+  History shows exactly what was sent back.
+
 ### `GET /Proposals/{id}` after approval
 
 `Status` is `Pending`, `Running` (approved, no result reported yet), `Done`, `Failed`, `Rejected`, `Cancelled` or

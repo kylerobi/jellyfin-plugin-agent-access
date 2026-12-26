@@ -114,6 +114,12 @@ public class Proposal
     /// <summary>Calls run in order, stopping at the first failure. Empty for older proposals: then Method/Path/Body is the only step.</summary>
     public List<ProposalStep> Steps { get; set; } = new();
 
+    /// <summary>True for a test: read-only steps whose answers are reduced to the checks and values the agent asked for.</summary>
+    public bool IsTest { get; set; }
+
+    /// <summary>For a test: in plain words, what will be sent back to the agent.</summary>
+    public List<string> Receives { get; set; } = new();
+
     public IReadOnlyList<ProposalStep> AllSteps() =>
         Steps.Count > 0 ? Steps : new[] { new ProposalStep { Description = Description, Method = Method, Path = Path, Body = Body, Warning = Warning, ResultStatus = ResultStatus, Result = Result } };
 
@@ -219,6 +225,30 @@ public class ProposalStep
     public int? ResultStatus { get; set; }
 
     public string? Result { get; set; }
+
+    // ---- Test steps ----
+    public List<TestCheck> Checks { get; set; } = new();
+
+    /// <summary>Values to send back: JSON paths into the answer.</summary>
+    public List<string> Returns { get; set; } = new();
+
+    /// <summary>Filled in after the run: one line per check.</summary>
+    public List<string>? CheckResults { get; set; }
+
+    /// <summary>Filled in after the run: the requested values, redacted. This is all the agent gets of the answer.</summary>
+    public Dictionary<string, string>? Returned { get; set; }
+}
+
+/// <summary>One yes/no question about a test step's answer.</summary>
+public class TestCheck
+{
+    /// <summary>A path into the JSON answer, such as Version, Items[0].Name or Plugins.length. Empty = the answer's status.</summary>
+    public string Path { get; set; } = string.Empty;
+
+    /// <summary>exists, missing, equals, notEquals, min, max, contains, notContains.</summary>
+    public string Op { get; set; } = string.Empty;
+
+    public string? Value { get; set; }
 }
 
 public class AuditEntry
