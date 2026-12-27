@@ -315,6 +315,11 @@ public static partial class ChangePolicy
     public static string? Warn(string method, string path)
     {
         var normal = Normalise(Split(path).Path);
+        if (IsLibraryOptions(path))
+        {
+            return "Changes one library's settings. Its folders and media stay as they are.";
+        }
+
         if (normal.StartsWith("/users", StringComparison.OrdinalIgnoreCase))
         {
             return "Changes a user account or its permissions. Check it doesn't make anyone an administrator or give access you don't expect.";
