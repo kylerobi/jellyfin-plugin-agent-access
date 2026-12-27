@@ -75,6 +75,9 @@ public enum ProposalKind
 
     /// <summary>The outcome of a ready-made check. It only read, so it was never waiting for approval.</summary>
     Check,
+
+    /// <summary>A request to be given the details of something finished. The administrator reads and edits the text first.</summary>
+    Share,
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -143,6 +146,9 @@ public class Proposal
 
     /// <summary>What the administrator chose to share with the agent.</summary>
     public string? Shared { get; set; }
+
+    /// <summary>For a request to share details: the finished proposal or check it is about.</summary>
+    public Guid? ShareOf { get; set; }
 
     public IReadOnlyList<ProposalStep> AllSteps() =>
         Steps.Count > 0 ? Steps : new[] { new ProposalStep { Description = Description, Method = Method, Path = Path, Body = Body, Warning = Warning, ResultStatus = ResultStatus, Result = Result } };
