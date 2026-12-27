@@ -44,6 +44,9 @@ To install a test build by hand:
 - Reads go straight to Jellyfin's services (`ServerReader`); nothing uses an API key. Everything returned passes through `Redactor`, whose rules no scope can turn off.
 - Approved changes run in the administrator's browser (configPage.html `run()`), with their own sign-in, then the page reports the result. The server never holds admin credentials. `ChangePolicy` blocks sign-in, passwords, API keys, setup, backups and this plugin, at proposal time and again at approval.
 - Settings-style calls: the page GETs the current object, restores `__REDACTED__` values from it, and shows a diff. Keep that in step with `Redactor.Settings`.
+- `changeSettings`, `runJob` and `refreshTitles` run on the server after approval (`SettingsRunner`, `JobRunner`, `TitleRefresher`). Network changes wait for Keep (`SettingsKeep.cs`); ones that need a restart are also covered by `NetworkRescue` and `CheckBeforeRestart`, because Jellyfin opens its ports before plugins load.
+- A token with `HideAll` has no scopes, whatever it was given, and gets `Short()` answers. Anything new sent to an agent needs a version for it, without names or values it didn't send itself.
+- `CollectionFolder.ValidateChildren` does nothing: scan `GetPhysicalFolders()`.
 - Tokens, proposals: `access.json`; audit: `audit.json`, both in the plugin configuration folder `AgentAccess/` (mode 600). Only SHA-256 of a secret is stored.
 - Any agent-supplied text shown on the Dashboard must be escaped (`esc()` / `textContent`).
 - `ChangePolicy.PersonalDataPlugins` (Account Requests, Password Reset, Email Hub) keep email addresses. They're ordinary plugins (readable when ticked in `ReadablePluginSettings`, ticked by default; proposals allowed like any plugin), except that their settings also go through `Redactor.HideContactFields`. Add any new plugin that stores emails to that list.

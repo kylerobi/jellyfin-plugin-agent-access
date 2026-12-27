@@ -35,6 +35,15 @@ public class ServerHealth
         _logger = logger;
     }
 
+    /// <summary>The address a request came in on, which is known to work, for checking that the server still answers.</summary>
+    public static Uri OwnAddress(Microsoft.AspNetCore.Http.HttpContext http)
+    {
+        var c = http.Connection;
+        var ip = c.LocalIpAddress is null ? IPAddress.Loopback : c.LocalIpAddress.IsIPv4MappedToIPv6 ? c.LocalIpAddress.MapToIPv4() : c.LocalIpAddress;
+        var secure = http.Features.Get<Microsoft.AspNetCore.Connections.Features.ITlsHandshakeFeature>() is not null;
+        return new UriBuilder(secure ? "https" : "http", ip.ToString(), c.LocalPort, http.Request.PathBase.Value?.TrimEnd('/') + "/").Uri;
+    }
+
     /// <summary>What was seen at one moment.</summary>
     public sealed record Look(Dictionary<string, bool> Works, HashSet<string> Plugins, HashSet<string> Folders);
 

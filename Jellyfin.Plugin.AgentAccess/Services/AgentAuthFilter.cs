@@ -188,6 +188,13 @@ public class AgentAuthFilter : IAsyncAuthorizationFilter, IAsyncActionFilter
             code = "read_only_token";
             setting = AgentError.SettingsPage + " → Tokens → Edit → Can propose changes";
         }
+        else if (meta?.Scope is not null && token.HideAll)
+        {
+            refusal = "This token is set to hide everything: it can't read this.";
+            code = "everything_hidden";
+            setting = AgentError.SettingsPage + " → Tokens → Edit → Hide everything";
+            nextStep = "You don't need it for most work. Name what to change or check: GET /AgentAccess/Api/Help. If you're stuck, ask the administrator to share a detail.";
+        }
         else if (meta?.Scope is { } scope && !token.HasScope(scope))
         {
             refusal = $"This token isn't allowed to read \"{scope}\". Ask for it with POST /AgentAccess/Api/ScopeRequests; the administrator decides in the Dashboard.";

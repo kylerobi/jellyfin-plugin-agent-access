@@ -6,7 +6,9 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Xml.Serialization;
+using MediaBrowser.Common.Net;
 using MediaBrowser.Model.Configuration;
+using MediaBrowser.Model.Users;
 
 namespace Jellyfin.Plugin.AgentAccess.Services;
 
@@ -40,9 +42,25 @@ public static partial class SettingsCatalog
         "IsStartupWizardCompleted", "PreviousVersion", "PreviousVersionStr", "PathInfos", "EnableNormalizedItemByNameIds", "EnableCaseSensitiveItemIds", "SkipDeserializationForBasicTypes", "ConfigurationVersion", "SchemaVersion", "SplashscreenLocation", "MediaLocationsCreated", "CodecsUsed",
     };
 
+    /// <summary>Settings of one class that an agent can never change: sign-in, administrator rights and passwords.</summary>
+    private static readonly Dictionary<Type, HashSet<string>> OffLimits = new()
+    {
+        [typeof(UserPolicy)] = new(StringComparer.Ordinal) { nameof(UserPolicy.IsAdministrator), nameof(UserPolicy.AuthenticationProviderId), nameof(UserPolicy.PasswordResetProviderId), nameof(UserPolicy.InvalidLoginAttemptCount), nameof(UserPolicy.BlockedMediaFolders), nameof(UserPolicy.BlockedChannels), nameof(UserPolicy.AccessSchedules) },
+        [typeof(UserConfiguration)] = new(StringComparer.Ordinal) { nameof(UserConfiguration.EnableLocalPassword) },
+        [typeof(NetworkConfiguration)] = new(StringComparer.Ordinal) { nameof(NetworkConfiguration.CertificatePassword), nameof(NetworkConfiguration.BaseUrl) },
+    };
+
     /// <summary>Numbers Jellyfin accepts without complaint but that break something outside these limits.</summary>
     private static readonly Dictionary<string, (double Min, double Max)> Limits = new(StringComparer.Ordinal)
     {
+        ["InternalHttpPort"] = (1, 65535),
+        ["InternalHttpsPort"] = (1, 65535),
+        ["PublicHttpPort"] = (1, 65535),
+        ["PublicHttpsPort"] = (1, 65535),
+        ["LoginAttemptsBeforeLockout"] = (-1, 100),
+        ["MaxActiveSessions"] = (0, 1000),
+        ["MaxParentalRating"] = (0, 10000),
+        ["MaxParentalSubRating"] = (0, 10000),
         ["MinResumePct"] = (0, 100),
         ["MaxResumePct"] = (1, 100),
         ["MinResumeDurationSeconds"] = (0, 86400),
@@ -120,7 +138,7 @@ public static partial class SettingsCatalog
         {
             var name = prefix + p.Name;
             var t = Nullable.GetUnderlyingType(p.PropertyType) ?? p.PropertyType;
-            if (Internal.Contains(p.Name))
+            if (Internal.Contains(p.Name) || IsOffLimits(type, p.Name))
             {
                 continue;
             }
@@ -172,9 +190,10 @@ public static partial class SettingsCatalog
                 return (null, $"There's no setting called \"{Text.Clean(setting, 120)}\" here. GET /AgentAccess/Api/Settings lists them.");
             }
 
-            if (Internal.Contains(p.Name))
+            if (Internal.Contains(p.Name) || IsOffLimits(type, p.Name))
             {
-                return (null, $"{p.Name} can't be changed by proposal.");
+                // With a new base address saved, Jellyfin answers at neither address until it restarts, so it can't be checked.
+                return (null, $"{p.Name} can't be changed by proposal." + (p.Name == nameof(NetworkConfiguration.BaseUrl) ? " Jellyfin stops answering until it restarts, so the administrator has to change it in Dashboard → Networking." : string.Empty));
             }
 
             names.Add(p.Name);
@@ -475,6 +494,8 @@ public static partial class SettingsCatalog
     private static bool IsGroup(Type t) =>
         t.IsClass && !t.IsAbstract && !typeof(IEnumerable).IsAssignableFrom(t) && t.Namespace?.StartsWith("System", StringComparison.Ordinal) != true
         && t.GetConstructor(Type.EmptyTypes) is not null && Settings(t).Any();
+
+    private static bool IsOffLimits(Type type, string name) => OffLimits.TryGetValue(type, out var names) && names.Contains(name);
 
     private static (double Min, double Max)? Limit(string name) => Limits.TryGetValue(name, out var l) ? l : null;
 

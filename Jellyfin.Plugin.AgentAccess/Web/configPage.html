@@ -105,7 +105,7 @@
 
             <!-- ============ Waiting ============ -->
             <div class="aa-tab aa-on" data-tab="waiting">
-                <p class="aa-meta" style="margin-top:0">Changes and read permissions that a token has asked for. Nothing happens until you approve it. An approved change runs from this page with your own sign-in. Settings changed by name run on the server, which checks them and can undo them.</p>
+                <p class="aa-meta" style="margin-top:0">Changes and read permissions that a token has asked for. Nothing happens until you approve it. An approved change runs from this page with your own sign-in. Settings changed by name, library scans and tasks run on the server, which checks that everything still works.</p>
                 <div id="RunningList"></div>
                 <div id="PendingList"></div>
                 <div class="aa-msg" id="WaitingMsg"></div>
@@ -142,10 +142,14 @@
                         <div class="aa-field"><label for="TokRpm">Requests per minute</label><input type="number" id="TokRpm" min="0" /><div class="fieldDescription">0 = the limit in Settings.</div></div>
                     </div>
                     <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="TokPropose" /><span>Can propose changes (each one still needs your approval)</span></label>
+                    <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="TokHide" /><span>Hide everything</span></label>
+                    <div class="fieldDescription" style="margin:-.5em 0 1em">The agent reads nothing about your server. It can still name what to change or check, and gets back only whether it worked and counts. You see the details here and can share them yourself. The agent can tell from the answers whether a library, plugin or task it names exists, but not whether a user does.</div>
+                    <div id="TokReads">
                     <h3 style="margin-top:1em">What it can read</h3>
                     <div class="aa-meta">Amber scopes are sensitive and start off. You can also allow one for a limited time; the token can ask you for one when it needs it.</div>
                     <div class="aa-scopes" id="TokScopes"></div>
                     <div class="aa-meta" style="margin:.3em 0 1em">With <b>Settings</b>, which plugins' settings it can read is chosen on the <a href="#" id="GoPluginSettings" is="emby-linkbutton" class="button-link">Plugin settings</a> tab.</div>
+                    </div>
                     <div class="aa-field"><label for="TokNets">Only allow from these addresses</label><textarea id="TokNets" placeholder="192.168.1.20&#10;192.168.1.0/24"></textarea><div class="fieldDescription">IP addresses or ranges, one per line. Leave empty to allow any address. Limiting a token to the one machine that uses it means a copied token is useless anywhere else.</div></div>
                     <div class="aa-btns">
                         <button is="emby-button" type="button" class="raised button-submit emby-button" id="TokSaveBtn"><span>Create token</span></button>
@@ -465,7 +469,8 @@
             }
 
             // ---------------- Title refresh ----------------
-            function isRunningRefresh(p) { return !!pick(p, 'Refresh') && pick(p, 'Status') === 'Running'; }
+            // Work that the server does or watches itself, unlike proposals that run from this page.
+            function onServer(p) { return pick(p, 'Status') === 'Running' && !!(pick(p, 'Refresh') || pick(p, 'Job') || (pick(p, 'Settings') && pick(pick(p, 'Settings'), 'Keep'))); }
 
             function refreshDetails(r) {
                 var ignore = pick(r, 'IgnoreErrorsFrom') || [];
@@ -512,10 +517,7 @@
                 return '<ul>' + (pick(s, 'Items') || []).map(function (x) {
                     return '<li>' + esc(pick(x, 'Target') || pick(x, 'Area')) + ': <b>' + esc(pick(x, 'Setting')) + '</b> → <code>' + esc(showHidden(settingValue(pick(x, 'Value')))) + '</code></li>';
                 }).join('') + '</ul>' +
-                    (checks.length ? '<div class="aa-sensbox"><div class="aa-sec-h">Checks after the change</div><ul>' + checks.map(function (c) {
-                        var ok = pick(c, 'Passed');
-                        return '<li>' + (ok === true ? '✓ ' : ok === false ? '✗ ' : '– ') + esc(pick(c, 'Name')) + (ok == null ? ' (didn\'t work before either, so it says nothing)' : '') + '</li>';
-                    }).join('') + '</ul></div>' : '') +
+                    checkList(checks) +
                     (pick(s, 'RestartNeeded') ? '<div class="aa-cautionbox">Jellyfin says it needs a restart for something to take effect.</div>' : '') +
                     (pick(s, 'AdminDetail') ? '<details><summary>Details (only you see this)</summary><div class="aa-reason">' + esc(showHidden(pick(s, 'AdminDetail'))) + '</div></details>' : '') +
                     (pick(s, 'UndoneUtc') ? '<div class="aa-meta">Undone ' + esc(when(pick(s, 'UndoneUtc'))) + ' by ' + esc(pick(s, 'UndoneBy')) + '.</div>'
@@ -556,26 +558,116 @@
                     ' episodes. Descriptions put back: ' + pick(r, 'DescriptionsPutBack') + '.' + Object.keys(errors).map(function (k) { return ' ' + k + ' errors: ' + errors[k] + '.'; }).join('');
             }
 
+            var JOBS = { scanLibrary: 'Scan library', fillInLibrary: 'Fill in missing metadata in library', runTask: 'Run scheduled task' };
+
+            function jobDetails(j) {
+                var ignore = pick(j, 'IgnoreErrorsFrom') || [];
+                var kind = pick(j, 'Kind');
+                return '<div class="aa-step"><div>' + esc(JOBS[kind] || kind) + ': <b>' + esc(showHidden(pick(j, 'Target'))) + '</b></div>' +
+                    (kind === 'fillInLibrary' ? '<div>Looks up missing details and images. Nothing you already have is replaced.</div>' : '') +
+                    '<div>Runs for at most <b>' + esc(pick(j, 'MaxHours')) + (pick(j, 'MaxHours') === 1 ? ' hour' : ' hours') + '</b>' + (kind === 'fillInLibrary' ? ', and stops when a metadata site keeps answering with errors' +
+                    (ignore.length ? ', except ' + ignore.map(esc).join(', ') : '') : '') + '. You can stop it at any time.</div></div>' +
+                    (pick(j, 'Caution') ? '<div class="aa-cautionbox">' + esc(pick(j, 'Caution')) + '</div>' : '');
+            }
+
+            function checkList(checks) {
+                return checks.length ? '<div class="aa-sensbox"><div class="aa-sec-h">Checks afterwards</div><ul>' + checks.map(function (c) {
+                    var ok = pick(c, 'Passed');
+                    return '<li>' + (ok === true ? '✓ ' : ok === false ? '✗ ' : '– ') + esc(pick(c, 'Name')) + (ok == null ? ' (didn\'t work before either, so it says nothing)' : '') + '</li>';
+                }).join('') + '</ul></div>' : '';
+            }
+
+            function runningBody(p) {
+                var id = esc(pick(p, 'Id'));
+                var button = function (cls, text, main) { return '<button is="emby-button" type="button" class="raised emby-button ' + (main ? 'button-submit ' : '') + cls + '" data-id="' + id + '"><span>' + text + '</span></button>'; };
+                var r = pick(p, 'Refresh');
+                var j = pick(p, 'Job');
+                if (r) {
+                    return '<div class="aa-meta">Running on the server. You can close this page. Stops at ' + esc(when(pick(r, 'StopAtUtc'))) + '.</div>' +
+                        '<progress class="aa-runbar" max="' + esc(Math.max(1, pick(r, 'Chosen'))) + '" value="' + esc(pick(r, 'Refreshed')) + '"></progress><div class="aa-meta">' + esc(refreshCounts(r)) + '</div>' +
+                        '<div class="aa-btns">' + button('aa-stoprun', 'Stop') + '</div>';
+                }
+                if (j) {
+                    var errors = pick(j, 'SiteErrors') || {};
+                    return '<div class="aa-meta">' + esc(JOBS[pick(j, 'Kind')]) + ' <b>' + esc(showHidden(pick(j, 'Target'))) + '</b>. Running on the server. You can close this page. Stops at ' + esc(when(pick(j, 'StopAtUtc'))) + ' at the latest.</div>' +
+                        '<progress class="aa-runbar" max="100" value="' + esc(pick(j, 'Percent')) + '"></progress><div class="aa-meta">' + esc(pick(j, 'Percent')) + '%' +
+                        (pick(j, 'Total') ? ', ' + esc(pick(j, 'Done')) + ' of ' + esc(pick(j, 'Total')) + ' items' : '') + Object.keys(errors).map(function (k) { return '. ' + esc(k) + ' errors: ' + esc(errors[k]); }).join('') + '</div>' +
+                        '<div class="aa-btns">' + button('aa-stoprun', 'Stop') + '</div>';
+                }
+                var s = pick(p, 'Settings');
+                if (pick(s, 'Keep') === 'restart') {
+                    return '<div class="aa-cautionbox"><b>Saved, but not in use yet.</b> Restart Jellyfin to use the new network settings. Then open this page again and press Keep within 5 minutes. ' +
+                        'If you can\'t reach it, do nothing: the old settings come back and Jellyfin restarts by itself. If you changed the port, open the Dashboard at the new one.</div>' +
+                        '<div class="aa-btns">' + button('aa-keeprestart', 'Restart Jellyfin now', true) + button('aa-keepundo', 'Undo') + '</div>';
+                }
+                return '<div class="aa-cautionbox"><b>Do you still reach Jellyfin the way you need to?</b> Check it from your other devices too, then press Keep. Otherwise the old settings come back by themselves in <b class="aa-countdown" data-until="' + esc(pick(s, 'KeepUntilUtc')) + '"></b>.' +
+                    (pick(s, 'KeepRestarts') ? ' Jellyfin restarts when that happens.' : '') + '</div>' +
+                    '<div class="aa-btns">' + button('aa-keep', 'Keep', true) + button('aa-keepundo', 'Undo now') + '</div>';
+            }
+
+            function countDown() {
+                all('.aa-countdown').forEach(function (el) {
+                    var left = Math.max(0, Math.round((new Date(el.getAttribute('data-until')) - new Date()) / 1000));
+                    el.textContent = Math.floor(left / 60) + ':' + ('0' + left % 60).slice(-2);
+                });
+            }
+
             var runningTimer = null;
+            var countTimer = null;
             function renderRunning() {
                 clearTimeout(runningTimer);
-                var box = $('RunningList');
-                var list = state.proposals.filter(isRunningRefresh);
-                box.innerHTML = list.map(function (p) {
-                    var r = pick(p, 'Refresh');
-                    return '<div class="aa-card"><h3>' + esc(pick(p, 'Title')) + '</h3><div class="aa-meta">Running on the server. You can close this page. Stops at ' + esc(when(pick(r, 'StopAtUtc'))) + '.</div>' +
-                        '<progress class="aa-runbar" max="' + esc(Math.max(1, pick(r, 'Chosen'))) + '" value="' + esc(pick(r, 'Refreshed')) + '"></progress><div class="aa-meta">' + esc(refreshCounts(r)) + '</div>' +
-                        '<div class="aa-btns"><button is="emby-button" type="button" class="raised emby-button aa-stoprun" data-id="' + esc(pick(p, 'Id')) + '"><span>Stop</span></button></div><div class="aa-msg"></div></div>';
+                clearInterval(countTimer);
+                var list = state.proposals.filter(onServer);
+                $('RunningList').innerHTML = list.map(function (p) {
+                    return '<div class="aa-card"><h3>' + esc(showHidden(pick(p, 'Title'))) + '</h3>' + runningBody(p) + '<div class="aa-msg"></div></div>';
                 }).join('');
-                Array.prototype.slice.call(box.querySelectorAll('.aa-stoprun')).forEach(function (b) {
-                    b.addEventListener('click', function () {
-                        b.disabled = true;
-                        var msg = b.closest('.aa-card').querySelector('.aa-msg');
-                        api('POST', 'Proposals/' + b.getAttribute('data-id') + '/Stop').then(function () { msg.textContent = 'Stopping…'; }, function (e) { msg.textContent = e.message; });
-                    });
-                });
+                countDown();
+                if (all('.aa-countdown').length) { countTimer = setInterval(function () { if (page.isConnected) { countDown(); } else { clearInterval(countTimer); } }, 1000); }
                 if (list.length) { runningTimer = setTimeout(pollRunning, 5000); }
             }
+
+            function restartWarningSeconds() {
+                return ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+                    return Math.max(0, Math.min(300, c && typeof c.RestartWarningSeconds === 'number' ? c.RestartWarningSeconds : 30));
+                });
+            }
+
+            $('RunningList').addEventListener('click', function (ev) {
+                var b = ev.target.closest('button[data-id]');
+                if (!b) { return; }
+                var path = 'Proposals/' + b.getAttribute('data-id') + '/';
+                var card = b.closest('.aa-card');
+                var msg = card.querySelector('.aa-msg');
+                var tell = function (t) { msg.textContent = t; msg.className = 'aa-msg'; };
+                var buttons = Array.prototype.slice.call(card.querySelectorAll('button'));
+                buttons.forEach(function (x) { x.disabled = true; });
+                // The card must not be redrawn while this runs, or its message and buttons would come back.
+                clearTimeout(runningTimer);
+                var done;
+                if (b.classList.contains('aa-stoprun')) {
+                    tell('Stopping…');
+                    done = api('POST', path + 'Stop').then(function () { return wait(2000); });
+                } else if (b.classList.contains('aa-keep')) {
+                    done = api('POST', path + 'Keep').then(function () { tell('Kept.'); return wait(1000); });
+                } else if (b.classList.contains('aa-keepundo')) {
+                    tell('Putting the old settings back…');
+                    done = api('POST', path + 'Undo').then(function () { return wait(4000); });
+                } else {
+                    done = restartWarningSeconds().then(function (sec) { return warnBeforeRestart(sec, tell); })
+                        .then(function () { return call('POST', '/System/Restart'); })
+                        .then(function (r) {
+                            if (!r.ok) { throw new Error('Jellyfin answered ' + r.status + '.'); }
+                            tell('Restarting Jellyfin. If this page doesn\'t come back, open the Dashboard at the new address and press Keep there.');
+                            return wait(6000);
+                        })
+                        .then(function () { return reportWhenBack(function () { return api('GET', 'Overview'); }, function () { tell('Waiting for Jellyfin to come back. If you changed the port, open the Dashboard at the new one and press Keep there.'); }); });
+                }
+                done.then(load, function (e) {
+                    msg.textContent = e.message; msg.className = 'aa-msg aa-err';
+                    buttons.forEach(function (x) { x.disabled = false; });
+                    runningTimer = setTimeout(pollRunning, 5000);
+                });
+            });
 
             // Only this card is redrawn while it runs, so ticks and notes on other cards stay as they are.
             function pollRunning() {
@@ -583,7 +675,7 @@
                 api('GET', 'Proposals').then(function (list) {
                     state.proposals = list || [];
                     renderRunning();
-                    renderHistory();
+                    if (!$('HistoryList').querySelector('.aa-sharetext')) { renderHistory(); }
                 }, function () { runningTimer = setTimeout(pollRunning, 15000); });
             }
 
@@ -635,7 +727,12 @@
                     }
                     var settings = pick(p, 'Settings');
                     if (settings) { html += '<div class="aa-settings"><div class="aa-meta">Loading the current values…</div></div>'; }
-                    var steps = refresh || settings ? [] : stepsOf(p);
+                    var job = pick(p, 'Job');
+                    if (job) { html += jobDetails(job); }
+                    if (settings && (pick(settings, 'Items') || []).some(function (x) { return pick(x, 'Area') === 'network'; })) {
+                        html += '<div class="aa-warnbox"><b>A wrong network setting can lock you out.</b> After this is approved, press Keep on this page within 5 minutes. If you don\'t, the old settings come back by themselves.</div>';
+                    }
+                    var steps = refresh || settings || job ? [] : stepsOf(p);
                     steps.forEach(function (st, i) {
                         html += '<div class="aa-step">' +
                             (steps.length > 1 ? '<div class="aa-sec-h">Step ' + (i + 1) + ' of ' + steps.length + '</div><div class="aa-reason">' + esc(pick(st, 'Description')) + '</div>' : '') +
@@ -661,7 +758,7 @@
                     loadShows(id, card);
                 } else if (pick(p, 'Settings')) {
                     loadSettingsPreview(id, card);
-                } else if (!isScope) {
+                } else if (!isScope && !pick(p, 'Job')) {
                     if (!pick(p, 'IsTest')) { stepsOf(p).forEach(function (st, i) { previewStep(st, card.querySelector('.aa-preview[data-step="' + i + '"]')); }); }
                     var watching = card.querySelector('.aa-watching');
                     if (watching) {
@@ -680,9 +777,11 @@
                     msg.textContent = isScope ? 'Allowing…' : (pick(p, 'Settings') ? 'Changing and checking. This takes up to a minute…' : 'Running…'); msg.className = 'aa-msg';
                     var done = pick(p, 'Refresh')
                         ? api('POST', 'Proposals/' + id + '/Approve', { Note: note, Shows: tickedShows(card) }).then(function () { return 'Started. It runs on the server, so you can close this page.'; })
+                        : pick(p, 'Job')
+                        ? api('POST', 'Proposals/' + id + '/Approve', { Note: note }).then(function () { return 'Started. It runs on the server, so you can close this page.'; })
                         : pick(p, 'Settings')
                         ? api('POST', 'Proposals/' + id + '/Approve', { Note: note, Mark: card.getAttribute('data-mark') }).then(function (r) {
-                            if (pick(r, 'Status') !== 'Done') { throw new Error(pick(r, 'Result')); }
+                            if (pick(r, 'Status') !== 'Done' && !onServer(r)) { throw new Error(pick(r, 'Result')); }
                             return pick(r, 'Result');
                         })
                         : isScope
@@ -885,10 +984,7 @@
                         var st = steps[i];
                         var label = steps.length > 1 ? 'Step ' + (i + 1) + ': ' : '';
                         var before = isRestart(st)
-                            ? ApiClient.getPluginConfiguration(pluginId).then(function (c) {
-                                var sec = c && typeof c.RestartWarningSeconds === 'number' ? c.RestartWarningSeconds : 30;
-                                return warnBeforeRestart(Math.max(0, Math.min(300, sec)), progress);
-                            }).then(function () { progress('Restarting Jellyfin…'); restarted = true; })
+                            ? restartWarningSeconds().then(function (sec) { return warnBeforeRestart(sec, progress); }).then(function () { progress('Restarting Jellyfin…'); restarted = true; })
                             : Promise.resolve();
                         return before.then(function () { return fetchCurrent(st); }).then(function (current) {
                             var prepared;
@@ -988,13 +1084,16 @@
 
             // ---------------- History ----------------
             function renderHistory() {
-                var list = state.proposals.filter(function (p) { return pick(p, 'Status') !== 'Pending' && !isRunningRefresh(p); });
+                var list = state.proposals.filter(function (p) { return pick(p, 'Status') !== 'Pending' && !onServer(p); });
                 var box = $('HistoryList');
                 if (!list.length) { box.innerHTML = '<div class="aa-empty">No decided proposals yet.</div>'; return; }
                 box.innerHTML = list.map(function (p) {
                     var st = pick(p, 'Status');
                     var isScope = pick(p, 'Kind') === 'Scope';
-                    var detail = isScope ? '' : (pick(p, 'Settings') ? settingsHistory(p) : '') + (pick(p, 'Refresh') || pick(p, 'Settings') ? [] : stepsOf(p)).map(function (st, i, arr) {
+                    var detail = isScope ? '' : (pick(p, 'Settings') ? settingsHistory(p) : '') +
+                        (pick(p, 'Job') ? '<div>' + esc(JOBS[pick(pick(p, 'Job'), 'Kind')]) + ': <b>' + esc(showHidden(pick(pick(p, 'Job'), 'Target'))) + '</b></div>' + checkList(pick(pick(p, 'Job'), 'Checks') || []) : '') +
+                        (pick(p, 'AdminDetail') ? '<details' + (pick(p, 'Kind') === 'Check' ? ' open' : '') + '><summary>Details (only you see this)</summary><div class="aa-reason">' + esc(showHidden(pick(p, 'AdminDetail'))) + '</div></details>' : '') +
+                        (pick(p, 'Refresh') || pick(p, 'Settings') || pick(p, 'Job') || pick(p, 'Kind') === 'Check' ? [] : stepsOf(p)).map(function (st, i, arr) {
                         var rs = pick(st, 'ResultStatus');
                         return '<div class="aa-call"><b>' + esc(pick(st, 'Method')) + '</b>' + esc(pick(st, 'Path')) +
                             (arr.length > 1 ? ' <span class="aa-meta">· step ' + (i + 1) + (rs != null ? ', answer ' + esc(rs) : ', not run') + '</span>' : '') + '</div>';
@@ -1017,11 +1116,35 @@
                         (pick(p, 'ResultStatus') != null ? ' · answer ' + esc(pick(p, 'ResultStatus')) : '') + '</div>' + detail +
                         (pick(p, 'Note') ? '<div class="aa-reason">Note: ' + esc(pick(p, 'Note')) + '</div>' : '') +
                         (pick(p, 'Reason') ? '<details><summary>Reason given</summary><div class="aa-reason">' + esc(pick(p, 'Reason')) + '</div></details>' : '') +
-                        (result ? '<details><summary>Result</summary><pre class="aa-json">' + esc(showHidden(result)) + '</pre></details>' : '') + '</div>';
+                        (result ? (pick(p, 'Kind') === 'Check' || pick(p, 'Job') ? '<div class="aa-reason">' + esc(showHidden(result)) + '</div>' : '<details><summary>Result</summary><pre class="aa-json">' + esc(showHidden(result)) + '</pre></details>') : '') +
+                        (pick(p, 'Shared') ? '<div class="aa-sensbox"><div class="aa-sec-h">Shared with the agent</div><div class="aa-reason">' + esc(showHidden(pick(p, 'Shared'))) + '</div></div>' : '') +
+                        (!isScope && (st === 'Done' || st === 'Failed') ? '<div class="aa-btns"><button is="emby-button" type="button" class="raised emby-button aa-share" data-id="' + esc(pick(p, 'Id')) + '"><span>' + (pick(p, 'Shared') ? 'Change what is shared' : 'Share details with the agent') + '</span></button></div><div class="aa-sharebox"></div>' : '') + '</div>';
                 }).join('');
             }
 
+            // The administrator reads and edits the exact text before the agent can get it.
+            function openShare(b) {
+                var id = b.getAttribute('data-id');
+                var box = b.closest('.aa-card').querySelector('.aa-sharebox');
+                b.disabled = true;
+                api('GET', 'Proposals/' + id + '/Share').then(function (r) {
+                    box.innerHTML = '<div class="aa-field"><label>The agent gets exactly this text</label><textarea class="aa-sharetext" maxlength="8000" rows="8"></textarea>' +
+                        '<div class="fieldDescription">Remove anything you don\'t want to send. Passwords, keys, addresses and user names were hidden for you, but names of media, plugins and folders can still be in it. Save it empty to share nothing.</div></div>' +
+                        '<div class="aa-btns"><button is="emby-button" type="button" class="raised button-submit emby-button aa-sharesend"><span>Share this text</span></button>' +
+                        '<button is="emby-button" type="button" class="raised emby-button aa-sharecancel"><span>Cancel</span></button></div><div class="aa-msg"></div>';
+                    box.querySelector('textarea').value = showHidden(pick(r, 'Text') || '');
+                    box.querySelector('.aa-sharecancel').addEventListener('click', function () { box.innerHTML = ''; b.disabled = false; });
+                    box.querySelector('.aa-sharesend').addEventListener('click', function () {
+                        api('POST', 'Proposals/' + id + '/Share', { Note: box.querySelector('textarea').value }).then(load, function (e) {
+                            var m = box.querySelector('.aa-msg'); m.textContent = e.message; m.className = 'aa-msg aa-err';
+                        });
+                    });
+                }, function (e) { b.disabled = false; box.innerHTML = '<div class="aa-msg aa-err">' + esc(e.message) + '</div>'; });
+            }
+
             $('HistoryList').addEventListener('click', function (ev) {
+                var share = ev.target.closest('.aa-share');
+                if (share) { openShare(share); return; }
                 var b = ev.target.closest('.aa-undo');
                 if (!b) { return; }
                 var msg = b.closest('.aa-card').querySelector('.aa-msg');
@@ -1062,6 +1185,7 @@
                         var s = scopeLabel(k);
                         return '<span class="aa-pill' + (s.sensitive ? ' aa-sens' : '') + '">' + esc(s.label) + (scopes[k] ? ' until ' + esc(when(scopes[k])) : '') + '</span>';
                     }).join('') || '<span class="aa-meta">Nothing</span>';
+                    if (pick(t, 'HideAll')) { chips = '<span class="aa-pill">Hides everything</span>'; }
                     var nets = pick(t, 'AllowedNetworks') || [];
                     var card = document.createElement('div');
                     card.className = 'aa-card';
@@ -1138,6 +1262,8 @@
                 $('TokDaysHelp').textContent = (t ? 'Leave empty to keep ' + when(pick(t, 'ExpiresUtc')) + '. ' : '') + 'At most ' + state.maxDays + ' days.';
                 $('TokRpm').value = t ? pick(t, 'RequestsPerMinute') || 0 : 0;
                 $('TokPropose').checked = t ? !!pick(t, 'CanPropose') : true;
+                $('TokHide').checked = t ? !!pick(t, 'HideAll') : true;
+                $('TokReads').style.display = $('TokHide').checked ? 'none' : '';
                 $('TokNets').value = t ? (pick(t, 'AllowedNetworks') || []).join('\n') : '';
                 var granted = t ? pick(t, 'Scopes') || {} : null;
                 $('TokScopes').innerHTML = state.scopes.map(function (s) {
@@ -1161,6 +1287,7 @@
                 $('TokenForm').scrollIntoView({ behavior: 'smooth', block: 'start' });
             }
 
+            $('TokHide').addEventListener('change', function () { $('TokReads').style.display = $('TokHide').checked ? 'none' : ''; });
             $('NewTokenBtn').addEventListener('click', function () { openForm(null); });
             $('TokCancelBtn').addEventListener('click', function () { $('TokenForm').style.display = 'none'; editing = null; });
 
@@ -1175,6 +1302,7 @@
                     Days: days ? parseInt(days, 10) : null,
                     Scopes: scopes,
                     CanPropose: $('TokPropose').checked,
+                    HideAll: $('TokHide').checked,
                     AllowedNetworks: $('TokNets').value.split(/[\s,]+/).filter(Boolean),
                     RequestsPerMinute: parseInt($('TokRpm').value || '0', 10)
                 };

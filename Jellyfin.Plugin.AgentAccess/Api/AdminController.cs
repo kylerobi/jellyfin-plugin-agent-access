@@ -19,9 +19,11 @@ public class AdminController : ControllerBase
     private readonly ServerReader _reader;
     private readonly TitleRefresher _refresher;
     private readonly SettingsRunner _settings;
+    private readonly JobRunner _jobs;
 
-    public AdminController(AccessStore store, AuditLog audit, Redactor redact, ServerReader reader, TitleRefresher refresher, SettingsRunner settings)
+    public AdminController(AccessStore store, AuditLog audit, Redactor redact, ServerReader reader, TitleRefresher refresher, SettingsRunner settings, JobRunner jobs)
     {
+        _jobs = jobs;
         _settings = settings;
         _refresher = refresher;
         _reader = reader;
@@ -105,6 +107,8 @@ public class AdminController : ControllerBase
         {
             Name = body.Name!.Trim(),
             CanPropose = body.CanPropose ?? true,
+            // Left out, a token without any scope hides everything.
+            HideAll = body.HideAll ?? body.Scopes is not { Count: > 0 },
             AllowedNetworks = networks,
             RequestsPerMinute = Math.Max(0, body.RequestsPerMinute ?? 0),
             CreatedBy = AdminName,
@@ -112,7 +116,7 @@ public class AdminController : ControllerBase
         };
         token.Scopes = Grants(body.Scopes, token.ExpiresUtc, null);
         var secret = _store.AddToken(token);
-        _audit.Add(Actor, token.Id, "create-token", $"{token.Name}: {days} day(s), scopes {string.Join(", ", token.Scopes.Keys)}", "info", From);
+        _audit.Add(Actor, token.Id, "create-token", $"{token.Name}: {days} day(s), {Reads(token)}", "info", From);
         return Ok(new { Token = ForAdmin(_store.Token(token.Id)!), Secret = secret });
     }
 
@@ -129,6 +133,7 @@ public class AdminController : ControllerBase
         {
             t.Name = body.Name!.Trim();
             t.CanPropose = body.CanPropose ?? t.CanPropose;
+            t.HideAll = body.HideAll ?? t.HideAll;
             t.AllowedNetworks = networks;
             t.RequestsPerMinute = Math.Max(0, body.RequestsPerMinute ?? t.RequestsPerMinute);
             if (body.Days is { } days)
@@ -148,7 +153,7 @@ public class AdminController : ControllerBase
             return NotFound(new { error = "No such token." });
         }
 
-        _audit.Add(Actor, id, "update-token", $"{updated.Name}: expires {updated.ExpiresUtc:u}, scopes {string.Join(", ", updated.Scopes.Keys)}", "info", From);
+        _audit.Add(Actor, id, "update-token", $"{updated.Name}: expires {updated.ExpiresUtc:u}, {Reads(updated)}", "info", From);
         return Ok(ForAdmin(updated));
     }
 
@@ -324,6 +329,11 @@ public class AdminController : ControllerBase
             return StartRefresh(p, token, body);
         }
 
+        if (p.Job is not null)
+        {
+            return StartJob(p, token, body);
+        }
+
         if (p.Settings is not null)
         {
             return await ChangeSettings(p, token, body).ConfigureAwait(false);
@@ -396,24 +406,60 @@ public class AdminController : ControllerBase
     [HttpPost("Proposals/{id}/Undo")]
     public async Task<IActionResult> UndoSettings([FromRoute] Guid id)
     {
-        var problem = await _settings.Undo(id, AdminName, OwnAddress()).ConfigureAwait(false);
+        var problem = _store.Proposal(id) is { Status: ProposalStatus.Running, Settings.Keep: not null }
+            ? await _settings.DontKeep(id, AdminName).ConfigureAwait(false)
+            : await _settings.Undo(id, AdminName, OwnAddress()).ConfigureAwait(false);
         var p = _store.Proposal(id);
         _audit.Add(Actor, p?.TokenId, "undo-settings", problem ?? p!.Title, problem is null ? "info" : "error", From);
         return problem is null ? Ok(p) : Conflict(new { error = problem });
     }
 
-    /// <summary>The address this very request came in on, which is known to work, for checking that the server still answers.</summary>
-    private Uri OwnAddress()
+    /// <summary>Keeps a network change. Getting here at all shows that the Dashboard can still be reached.</summary>
+    [HttpPost("Proposals/{id}/Keep")]
+    public async Task<IActionResult> KeepSettings([FromRoute] Guid id)
     {
-        var c = HttpContext.Connection;
-        var ip = c.LocalIpAddress is null ? System.Net.IPAddress.Loopback : c.LocalIpAddress.IsIPv4MappedToIPv6 ? c.LocalIpAddress.MapToIPv4() : c.LocalIpAddress;
-        var secure = HttpContext.Features.Get<Microsoft.AspNetCore.Connections.Features.ITlsHandshakeFeature>() is not null;
-        return new UriBuilder(secure ? "https" : "http", ip.ToString(), c.LocalPort, Request.PathBase.Value?.TrimEnd('/') + "/").Uri;
+        var problem = await _settings.Keep(id).ConfigureAwait(false);
+        var p = _store.Proposal(id);
+        _audit.Add(Actor, p?.TokenId, "keep-settings", problem ?? p!.Title, problem is null ? "info" : "error", From);
+        return problem is null ? Ok(p) : Conflict(new { error = problem });
     }
+
+    /// <summary>A first draft of what could be shared about a finished proposal, with secrets, names and addresses hidden.</summary>
+    [HttpGet("Proposals/{id}/Share")]
+    public IActionResult ShareDraft([FromRoute] Guid id)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (_store.Proposal(id) is not { } p)
+        {
+            return NotFound(new { error = "No such proposal." });
+        }
+
+        var steps = p.Settings is null && p.Refresh is null && p.Job is null && p.Kind == ProposalKind.Change
+            ? string.Join("\n", p.AllSteps().Select((x, i) => $"Step {i + 1}: {x.ResultStatus} {x.Result}".Trim()))
+            : null;
+        return Ok(new { Text = _redact.Text(p.Shared ?? p.Settings?.AdminDetail ?? p.AdminDetail ?? steps ?? p.Result ?? string.Empty, new AgentToken()) });
+    }
+
+    /// <summary>Gives the agent the exact text the administrator wrote or left in the box. Empty takes it back.</summary>
+    [HttpPost("Proposals/{id}/Share")]
+    public IActionResult Share([FromRoute] Guid id, [FromBody] RejectBody? body)
+    {
+        var text = Text.Clean(body?.Note, 8000);
+        var p = _store.Annotate(id, x => x.Shared = text.Length == 0 ? null : text);
+        if (p is null)
+        {
+            return Conflict(new { error = "Only something that has finished can be shared." });
+        }
+
+        _audit.Add(Actor, p.TokenId, "share", text.Length == 0 ? "Nothing any more: " + p.Title : p.Title, "info", From);
+        return Ok(p);
+    }
+
+    private Uri OwnAddress() => ServerHealth.OwnAddress(HttpContext);
 
     private async Task<IActionResult> ChangeSettings(Proposal p, AgentToken token, ApproveBody? body)
     {
-        var asked = p.Settings!.Items.Select(x => ((string?)x.Area, x.TargetId?.ToString("N"), (string?)x.Setting, System.Text.Json.JsonDocument.Parse(x.Value).RootElement)).ToList();
+        var asked = p.Settings!.Items.Select(x => ((string?)x.Area, x.TargetId?.ToString("N") ?? x.Target, (string?)x.Setting, System.Text.Json.JsonDocument.Parse(x.Value).RootElement)).ToList();
         // Checked again at approval in case the block list, settings or plugins changed since it was proposed.
         if (_settings.Check(asked, Config).Error is { } refusal)
         {
@@ -472,13 +518,49 @@ public class AdminController : ControllerBase
     [HttpPost("Proposals/{id}/Stop")]
     public IActionResult StopRefresh([FromRoute] Guid id)
     {
-        if (!_refresher.Stop(id))
+        if (!_refresher.Stop(id) && !_jobs.Stop(id))
         {
-            return Conflict(new { error = "This title refresh isn't running." });
+            return Conflict(new { error = "This isn't running." });
         }
 
-        _audit.Add(Actor, _store.Proposal(id)?.TokenId, "stop-refresh", "Title refresh stopped", "info", From);
+        _audit.Add(Actor, _store.Proposal(id)?.TokenId, "stop", _store.Proposal(id)?.Title ?? string.Empty, "info", From);
         return NoContent();
+    }
+
+    private IActionResult StartJob(Proposal p, AgentToken token, ApproveBody? body)
+    {
+        // Checked again: the library or task can be gone, or the block list changed.
+        if (_jobs.Prepare(p.Job!, Config.ExtraBlockedPaths) is { } refusal)
+        {
+            return Conflict(new { error = refusal });
+        }
+
+        var running = _store.Transition(p.Id, ProposalStatus.Pending, x =>
+        {
+            x.Status = ProposalStatus.Running;
+            x.DecidedUtc = DateTime.UtcNow;
+            x.DecidedBy = AdminName;
+            x.Note = string.IsNullOrWhiteSpace(body?.Note) ? null : body!.Note!.Trim();
+            x.Job!.StopAtUtc = DateTime.UtcNow.AddHours(x.Job.MaxHours);
+        });
+        if (running is null)
+        {
+            return Conflict(new { error = "This proposal was already decided." });
+        }
+
+        if (_jobs.Start(p.Id, OwnAddress()) is { } busy)
+        {
+            _store.Transition(p.Id, ProposalStatus.Running, x =>
+            {
+                x.Status = ProposalStatus.Pending;
+                x.DecidedUtc = null;
+                x.DecidedBy = null;
+            });
+            return Conflict(new { error = busy });
+        }
+
+        _audit.Add(Actor, token.Id, "approve", $"{p.Job!.Kind} {p.Job.Target}: {p.Title}", "info", From);
+        return Ok(running);
     }
 
     private IActionResult StartRefresh(Proposal p, AgentToken token, ApproveBody? body)
@@ -541,7 +623,7 @@ public class AdminController : ControllerBase
     public IActionResult Result([FromRoute] Guid id, [FromBody] ResultBody body)
     {
         var prop = _store.Proposal(id);
-        if (prop?.Refresh is not null || prop?.Settings is not null)
+        if (prop?.Refresh is not null || prop?.Settings is not null || prop?.Job is not null)
         {
             return Conflict(new { error = "This runs on the server and reports its own result." });
         }
@@ -774,6 +856,8 @@ public class AdminController : ControllerBase
         return null;
     }
 
+    private static string Reads(AgentToken t) => t.HideAll ? "hides everything" : "scopes " + string.Join(", ", t.Scopes.Keys);
+
     private static object ForAdmin(AgentToken t) => new
     {
         t.Id,
@@ -781,6 +865,7 @@ public class AdminController : ControllerBase
         t.Hint,
         t.Scopes,
         t.CanPropose,
+        t.HideAll,
         t.AllowedNetworks,
         t.RequestsPerMinute,
         t.CreatedUtc,
@@ -814,6 +899,9 @@ public class AdminController : ControllerBase
         public Dictionary<string, int?>? Scopes { get; set; }
 
         public bool? CanPropose { get; set; }
+
+        /// <summary>The agent reads nothing about the server and gets outcomes only.</summary>
+        public bool? HideAll { get; set; }
 
         public List<string>? AllowedNetworks { get; set; }
 

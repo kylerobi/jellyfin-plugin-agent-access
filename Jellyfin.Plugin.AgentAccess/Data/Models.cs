@@ -20,6 +20,12 @@ public class AgentToken
 
     public bool CanPropose { get; set; } = true;
 
+    /// <summary>
+    /// The agent reads nothing about the server, whatever scopes are set: it can name what to change and gets outcomes and
+    /// counts back.
+    /// </summary>
+    public bool HideAll { get; set; }
+
     /// <summary>Scope key -> thread it was granted for. Closing that thread ends the grant.</summary>
     public Dictionary<string, Guid> ScopeThreads { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -49,7 +55,7 @@ public class AgentToken
 
     public bool HasScope(string scope)
     {
-        if (!Scopes.TryGetValue(scope, out var until))
+        if (HideAll || !Scopes.TryGetValue(scope, out var until))
         {
             return false;
         }
@@ -66,6 +72,9 @@ public enum ProposalKind
 
     /// <summary>A request to be allowed a read scope.</summary>
     Scope,
+
+    /// <summary>The outcome of a ready-made check. It only read, so it was never waiting for approval.</summary>
+    Check,
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -125,6 +134,15 @@ public class Proposal
 
     /// <summary>Set for a settings change, which has no API calls: the server changes the settings, checks them and can undo it.</summary>
     public SettingsChange? Settings { get; set; }
+
+    /// <summary>Set for a scan, a metadata fill-in or a scheduled task, which the server runs.</summary>
+    public LongJob? Job { get; set; }
+
+    /// <summary>What was found or went wrong, by name. Only the administrator sees this.</summary>
+    public string? AdminDetail { get; set; }
+
+    /// <summary>What the administrator chose to share with the agent.</summary>
+    public string? Shared { get; set; }
 
     public IReadOnlyList<ProposalStep> AllSteps() =>
         Steps.Count > 0 ? Steps : new[] { new ProposalStep { Description = Description, Method = Method, Path = Path, Body = Body, Warning = Warning, ResultStatus = ResultStatus, Result = Result } };
@@ -274,6 +292,20 @@ public class SettingsChange
     public DateTime? UndoneUtc { get; set; }
 
     public string? UndoneBy { get; set; }
+
+    // ---- Network changes, which are undone unless the administrator presses Keep ----
+
+    /// <summary>Null when Keep isn't needed or was decided. Otherwise <see cref="KeepAfterRestart"/> or <see cref="KeepNow"/>.</summary>
+    public string? Keep { get; set; }
+
+    public DateTime? KeepUntilUtc { get; set; }
+
+    /// <summary>The new values only count after a restart, so putting the old ones back takes one too.</summary>
+    public bool KeepRestarts { get; set; }
+
+    public const string KeepAfterRestart = "restart";
+
+    public const string KeepNow = "now";
 }
 
 public class SettingItem
@@ -292,6 +324,36 @@ public class SettingItem
     public string Value { get; set; } = "null";
 
     public string? Warning { get; set; }
+}
+
+/// <summary>Long work on the server. The agent reads this, so it holds what it asked for and counts only.</summary>
+public class LongJob
+{
+    /// <summary>One of the names in <see cref="Services.JobRunner"/>.</summary>
+    public string Kind { get; set; } = string.Empty;
+
+    /// <summary>The library's or task's name.</summary>
+    public string Target { get; set; } = string.Empty;
+
+    public string TargetId { get; set; } = string.Empty;
+
+    public string? Caution { get; set; }
+
+    public DateTime StopAtUtc { get; set; }
+
+    public int MaxHours { get; set; }
+
+    public List<string> IgnoreErrorsFrom { get; set; } = new();
+
+    public double Percent { get; set; }
+
+    public int Done { get; set; }
+
+    public int Total { get; set; }
+
+    public Dictionary<string, int> SiteErrors { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public List<CheckLine> Checks { get; set; } = new();
 }
 
 public class CheckLine

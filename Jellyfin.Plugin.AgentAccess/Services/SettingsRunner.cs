@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Jellyfin.Plugin.AgentAccess.Data;
 using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Net;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Configuration;
@@ -17,6 +18,8 @@ using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Globalization;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Serialization;
+using MediaBrowser.Model.Tasks;
+using MediaBrowser.Model.Users;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -33,16 +36,23 @@ public partial class SettingsRunner
     public const string Library = "library";
     public const string PluginArea = "plugin";
 
+    public const string Users = "user";
+    public const string Preferences = "userpreferences";
+    public const string Tasks = "task";
+    public const string Network = "network";
+
+    /// <summary>In place of a user's name: everyone who isn't an administrator.</summary>
+    public const string Everyone = "everyone";
+
     public const int UndoDays = 30;
 
     private const string Saved = "The new values were saved";
     private const string NothingElse = "No other setting changed";
 
     /// <summary>
-    /// Sections left out. A wrong network setting can cut the administrator off before anything can be undone, and the
-    /// others belong to Jellyfin itself.
+    /// Sections left out, because they belong to Jellyfin itself.
     /// </summary>
-    private static readonly HashSet<string> LeftOut = new(StringComparer.OrdinalIgnoreCase) { "network", "database", "migrations", "system" };
+    private static readonly HashSet<string> LeftOut = new(StringComparer.OrdinalIgnoreCase) { "database", "migrations", "system" };
 
     /// <summary>Library and server lists that hold names of installed metadata sites and similar.</summary>
     private static readonly Dictionary<string, MetadataPluginType[]> Providers = new(StringComparer.Ordinal)
@@ -84,11 +94,14 @@ public partial class SettingsRunner
     private readonly ILocalizationManager _localization;
     private readonly IMediaEncoder _encoder;
     private readonly IXmlSerializer _xml;
+    private readonly IUserManager _users;
+    private readonly ITaskManager _tasks;
+    private readonly ISystemManager _system;
     private readonly ILogger<SettingsRunner> _logger;
     private readonly SemaphoreSlim _one = new(1, 1);
     private readonly string _undoFolder;
 
-    public SettingsRunner(AccessStore store, AuditLog audit, ServerReader reader, ServerHealth health, IServerApplicationHost host, IServerConfigurationManager config, ILibraryManager library, IPluginManager plugins, IProviderManager providers, ILocalizationManager localization, IMediaEncoder encoder, IXmlSerializer xml, ILogger<SettingsRunner> logger)
+    public SettingsRunner(AccessStore store, AuditLog audit, ServerReader reader, ServerHealth health, IServerApplicationHost host, IServerConfigurationManager config, ILibraryManager library, IPluginManager plugins, IProviderManager providers, ILocalizationManager localization, IMediaEncoder encoder, IXmlSerializer xml, IUserManager users, ITaskManager tasks, ISystemManager system, ILogger<SettingsRunner> logger)
     {
         _store = store;
         _audit = audit;
@@ -102,6 +115,9 @@ public partial class SettingsRunner
         _localization = localization;
         _encoder = encoder;
         _xml = xml;
+        _users = users;
+        _tasks = tasks;
+        _system = system;
         _logger = logger;
         _undoFolder = Path.Combine(store.DataFolder, "undo");
     }
@@ -116,6 +132,9 @@ public partial class SettingsRunner
             Server => "Server settings",
             Library => "Library " + Name,
             PluginArea => "Plugin " + Name,
+            Users => "User " + Name,
+            Preferences => "Playback and display choices of " + Name,
+            Tasks => "Scheduled task " + Name,
             _ => "Server settings, " + Area,
         };
 
@@ -124,7 +143,7 @@ public partial class SettingsRunner
 
     private sealed record Change(SettingItem Item, SettingsCatalog.Found Found, JsonNode? Value);
 
-    public IEnumerable<string> Areas() => new[] { Server }.Concat(_config.GetConfigurationStores().Select(s => s.Key).Where(k => !LeftOut.Contains(k)).Order(StringComparer.Ordinal)).Append(Library);
+    public IEnumerable<string> Areas() => new[] { Server }.Concat(_config.GetConfigurationStores().Select(s => s.Key).Where(k => !LeftOut.Contains(k)).Order(StringComparer.Ordinal)).Append(Library).Append(Users).Append(Preferences).Append(Tasks);
 
     /// <summary>Loaded plugins that have settings, apart from this one.</summary>
     public IEnumerable<string> PluginNames() => PluginsWithSettings().Select(p => p.Name).Order(StringComparer.OrdinalIgnoreCase);
@@ -171,9 +190,19 @@ public partial class SettingsRunner
             return (new Section(PluginArea, p.Id, p.Name, has.ConfigurationType, () => has.Configuration, o => has.UpdateConfiguration((BasePluginConfiguration)o), p.Instance!.GetType().GetProperty("ConfigurationFilePath")?.GetValue(p.Instance) as string), null);
         }
 
+        if (IsUserArea(area))
+        {
+            return OpenUser(area, target);
+        }
+
+        if (area.Equals(Tasks, StringComparison.OrdinalIgnoreCase))
+        {
+            return OpenTask(target);
+        }
+
         if (target is not null)
         {
-            return (null, "Leave target out: only library and plugin settings have one.");
+            return (null, "Leave target out: only library, plugin, user and task settings have one.");
         }
 
         if (area.Equals(Server, StringComparison.OrdinalIgnoreCase))
@@ -183,7 +212,7 @@ public partial class SettingsRunner
 
         if (LeftOut.Contains(area))
         {
-            return (null, $"The {area.ToLowerInvariant()} settings can't be changed this way: a mistake there can cut everyone off from the server. Use a normal proposal step instead (see Help).");
+            return (null, $"The {area.ToLowerInvariant()} settings belong to Jellyfin itself and can't be changed this way.");
         }
 
         var store = _config.GetConfigurationStores().FirstOrDefault(s => s.Key.Equals(area, StringComparison.OrdinalIgnoreCase));
@@ -199,6 +228,14 @@ public partial class SettingsRunner
         if (area.Equals(Library, StringComparison.OrdinalIgnoreCase))
         {
             type = typeof(LibraryOptions);
+        }
+        else if (IsUserArea(area))
+        {
+            type = UserType(area);
+        }
+        else if (area.Equals(Tasks, StringComparison.OrdinalIgnoreCase))
+        {
+            type = typeof(TaskSettings);
         }
         else
         {
@@ -228,6 +265,12 @@ public partial class SettingsRunner
         "SubtitleDownloadLanguages" => "Language codes such as eng.",
         "MetadataCountryCode" => "A two-letter country code such as US.",
         "UICulture" => "A language code Jellyfin is translated into, such as en-US.",
+        "Schedule" => TaskSchedule.Forms,
+        "LoginAttemptsBeforeLockout" => "-1 = never lock out.",
+        "MaxParentalRating" => "Jellyfin's own rating score, or null for no limit.",
+        "RemoteClientBitrateLimit" => "Bits per second. 0 = no limit.",
+        "MaxActiveSessions" => "0 = no limit.",
+        _ when LibraryLists.Contains(leaf) => "Library names.",
         _ => null,
     };
 
@@ -238,7 +281,7 @@ public partial class SettingsRunner
     /// <summary>
     /// Checks what the agent asked for. Nothing here depends on the current values, because the agent sees the answer.
     /// </summary>
-    public (List<SettingItem>? Items, string? Code, string? Error) Check(IReadOnlyList<(string? Area, string? Target, string? Setting, JsonElement Value)> asked, Configuration.PluginConfiguration config)
+    public (List<SettingItem>? Items, string? Code, string? Error) Check(IReadOnlyList<(string? Area, string? Target, string? Setting, JsonElement Value)> asked, Configuration.PluginConfiguration config, bool knowsUsers = false)
     {
         var items = new List<SettingItem>();
         for (var i = 0; i < asked.Count; i++)
@@ -246,6 +289,12 @@ public partial class SettingsRunner
             var a = asked[i];
             var label = asked.Count > 1 ? $"Setting {i + 1}: " : string.Empty;
             var (section, error) = Open(a.Area, a.Target);
+            if (section is null && error == UnknownUser && !knowsUsers)
+            {
+                // Saying so would let an agent find out who has an account. The administrator's card says it instead.
+                section = Nobody(a.Area!, a.Target!);
+            }
+
             if (section is null)
             {
                 return (null, "invalid_request", label + error);
@@ -263,7 +312,8 @@ public partial class SettingsRunner
             }
 
             var isPlugin = section.Area == PluginArea;
-            var (value, bad) = SettingsCatalog.Check(found, a.Value, !isPlugin);
+            var (names, badName) = FromNames(section, found, a.Value);
+            var (value, bad) = badName is null ? SettingsCatalog.Check(found, names, !isPlugin) : (null, badName);
             if (bad is null && !isPlugin)
             {
                 bad = CheckNames(section, found, ref value);
@@ -274,7 +324,9 @@ public partial class SettingsRunner
                 return (null, "invalid_request", label + bad);
             }
 
-            if (items.Any(x => section.Is(x) && x.Setting == found.Name))
+            // Compared as written while the agent may not know who has an account: finding two names for one person would tell it.
+            var byName = IsUserArea(section.Area) && !knowsUsers;
+            if (items.Any(x => x.Area == section.Area && x.Setting == found.Name && (byName || section.Id is null ? string.Equals(x.Target, Called(section, a.Target), StringComparison.OrdinalIgnoreCase) : section.Is(x))))
             {
                 return (null, "invalid_request", $"{label}{found.Name} is there twice.");
             }
@@ -285,10 +337,12 @@ public partial class SettingsRunner
                 return (null, "code_changes_disabled", label + risk + " Proposals like this are turned off (Agent Access → Settings).");
             }
 
-            var off = section.Area == Library && found.Name == nameof(LibraryOptions.Enabled) && !ChangePolicy.IsTrue(value);
-            if (off && !config.AllowDestructiveChanges)
+            var harm = section.Area == Library && found.Name == nameof(LibraryOptions.Enabled) && !ChangePolicy.IsTrue(value) ? "Turns a library off. Its items disappear from Jellyfin."
+                : section.Area == Users && found.Name == nameof(UserPolicy.IsDisabled) && ChangePolicy.IsTrue(value) ? "Disables an account. That person is signed out and can't sign in."
+                : null;
+            if (harm is not null && !config.AllowDestructiveChanges)
             {
-                return (null, "destructive_changes_disabled", label + "Turns a library off. Its items disappear from Jellyfin. Destructive proposals are turned off (Agent Access → Settings).");
+                return (null, "destructive_changes_disabled", label + harm + " Destructive proposals are turned off (Agent Access → Settings).");
             }
 
             if (isPlugin && !SurvivesSaving(section))
@@ -304,12 +358,21 @@ public partial class SettingsRunner
             items.Add(new SettingItem
             {
                 Area = section.Area,
-                Target = section.Name,
+                Target = Called(section, a.Target),
                 TargetId = section.Id,
                 Setting = found.Name,
-                Value = value?.ToJsonString() ?? "null",
-                Warning = risk ?? (off ? "Turns a library off. Its items disappear from Jellyfin." : Caution(section, found.Name, path)),
+                Value = (names.ValueKind == JsonValueKind.Array && LibraryLists.Contains(found.Leaf) ? a.Value.GetRawText() : value?.ToJsonString()) ?? "null",
+                Warning = risk ?? harm ?? Caution(section, found.Name, path),
             });
+        }
+
+        // These lists are ignored while their "all" switch is on, which the agent couldn't find out by itself.
+        foreach (var (list, all) in new[] { ("EnabledFolders", "EnableAllFolders"), ("EnabledDevices", "EnableAllDevices"), ("EnabledChannels", "EnableAllChannels") })
+        {
+            if (items.FirstOrDefault(x => x.Area == Users && x.Setting == list) is { } x && !items.Any(y => y.Area == Users && y.TargetId == x.TargetId && y.Target == x.Target && y.Setting == all && y.Value == "false"))
+            {
+                return (null, "invalid_request", $"Also set {all} to false for the same user: {list} does nothing while it is on.");
+            }
         }
 
         return (items, null, null);
@@ -320,6 +383,10 @@ public partial class SettingsRunner
         Server => "/System/Configuration",
         Library => ChangePolicy.LibraryOptionsPath,
         PluginArea => $"/Plugins/{s.Id:N}/Configuration",
+        // Without the real id, so that the answer doesn't depend on whether the user exists.
+        Users => $"/Users/{Guid.Empty:N}/Policy",
+        Preferences => $"/Users/{Guid.Empty:N}/Configuration",
+        Tasks => $"/ScheduledTasks/{s.Id:N}/Triggers",
         _ => "/System/Configuration/" + s.Area,
     };
 
@@ -330,8 +397,16 @@ public partial class SettingsRunner
             return _reader.ResetLinkRisk("POST", path, new JsonObject { [setting] = "\u0001" }.ToJsonString());
         }
 
+        if (section.Area == Network)
+        {
+            return NetworkSettings.Caution(setting);
+        }
+
         return setting switch
         {
+            nameof(UserPolicy.EnableContentDeletion) or nameof(UserPolicy.EnableContentDeletionFromFolders) => "Decides whether this person can delete media files from the disk.",
+            nameof(UserPolicy.EnableRemoteAccess) => "Decides whether this person can connect from outside your home network.",
+            nameof(UserPolicy.EnableLiveTvManagement) => "Decides whether this person can manage recordings.",
             "TranscodingTempPath" or "CachePath" => "Jellyfin deletes every old file inside this folder by itself, subfolders included. It must be an empty folder used for nothing else.",
             "MetadataPath" => "Pictures and metadata already saved in the old folder are not moved. They're missing until you move them or scan again.",
             "CorsHosts" => "Decides which websites may talk to this server from a visitor's browser.",
@@ -346,7 +421,40 @@ public partial class SettingsRunner
     /// <summary>Languages, countries, device names, folders and names of installed metadata sites.</summary>
     private string? CheckNames(Section section, SettingsCatalog.Found found, ref JsonNode? value)
     {
+        if (section.Area == Network && NetworkSettings.Check(found.Name, value) is { } wrong)
+        {
+            return wrong;
+        }
+
+        if (section.Area == Tasks)
+        {
+            var lines = new JsonArray();
+            foreach (var line in ((JsonArray)value!).Select(x => x!.ToString()))
+            {
+                var trigger = TaskSchedule.Read(line);
+                if (trigger is null || trigger.IntervalTicks < TimeSpan.TicksPerMinute || trigger.IntervalTicks > 366 * TimeSpan.TicksPerDay)
+                {
+                    return $"\"{Text.Clean(line, 60)}\" isn't a schedule. Use {TaskSchedule.Forms}";
+                }
+
+                lines.Add(TaskSchedule.Write(trigger));
+            }
+
+            value = lines;
+            return null;
+        }
+
         var text = value is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+        if (found.Leaf == nameof(UserPolicy.LoginAttemptsBeforeLockout) && value!.ToString() == "0")
+        {
+            return "LoginAttemptsBeforeLockout must be -1 (never lock out) or at least 1.";
+        }
+
+        if (section.Area == Preferences && found.Leaf.EndsWith("LanguagePreference", StringComparison.Ordinal) && text is { Length: > 0 } && !IsLanguage(text))
+        {
+            return $"\"{Text.Clean(text, 20)}\" isn't a language code Jellyfin knows.";
+        }
+
         switch (found.Leaf)
         {
             case "PreferredMetadataLanguage" when !(text!.Length == 0 && section.Area == Library) && !IsLanguage(text):
@@ -434,8 +542,9 @@ public partial class SettingsRunner
                 {
                     c.Item.Warning,
                     keepsSecret && MovesTo().IsMatch(c.Found.Leaf) ? "This plugin has a saved password or key. If this is a server the agent controls, the saved secret could be sent to it." : null,
+                    section.Area == Users && c.Found.Name == nameof(UserPolicy.EnableRemoteAccess) && !ChangePolicy.IsTrue(c.Value) && IsAdministrator(section) ? "This person is an administrator: without remote access they can only manage the server from home." : null,
                 };
-                rows.Add(new Row(section.Label, c.Found.Name, secret ? "(hidden)" : Readable(now), Readable(c.Value), SettingsCatalog.Same(now, c.Value), string.Join(" ", warnings.Where(x => x is not null)) is { Length: > 0 } w ? w : null));
+                rows.Add(new Row(section.Label, c.Found.Name, secret ? "(hidden)" : Readable(ToNames(c.Found, now)), Readable(ToNames(c.Found, c.Value)), SettingsCatalog.Same(now, c.Value), string.Join(" ", warnings.Where(x => x is not null)) is { Length: > 0 } w ? w : null));
             }
 
             problems.AddRange(Problems(section, current, after, changes));
@@ -472,6 +581,27 @@ public partial class SettingsRunner
         if (section.Area == Server && after["MinResumePct"]!.GetValue<int>() >= after["MaxResumePct"]!.GetValue<int>())
         {
             list.Add("MinResumePct must be lower than MaxResumePct.");
+        }
+
+        if (section.Area == Users && IsAdministrator(section) && ChangePolicy.IsTrue(after[nameof(UserPolicy.IsDisabled)]))
+        {
+            list.Add(section.Label + " is an administrator and can't be disabled this way.");
+        }
+
+        if (IsUserArea(section.Area) && ChangePolicy.Refuse("POST", $"/Users/{section.Id:N}/{(section.Area == Users ? "Policy" : "Configuration")}", string.Empty, Plugin.Instance!.Configuration.ExtraBlockedPaths) is { } blocked)
+        {
+            list.Add(blocked);
+        }
+
+        if (section.Area == Network)
+        {
+            if (_keep is not null)
+            {
+                list.Add("Another network change is still waiting for Keep or Undo.");
+            }
+
+            list.AddRange(NetworkSettings.Problems((NetworkConfiguration)section.Load(), after.Deserialize<NetworkConfiguration>(SettingsCatalog.Json)!));
+            return list;
         }
 
         foreach (var c in changes.Where(c => FolderName().IsMatch(c.Found.Leaf) && c.Value is JsonValue))
@@ -524,11 +654,11 @@ public partial class SettingsRunner
 
     private IEnumerable<(Section? Section, List<Change> Changes, string? Error)> Plan(IEnumerable<SettingItem> items)
     {
-        foreach (var group in items.GroupBy(x => (x.Area, x.TargetId)))
+        foreach (var group in items.GroupBy(x => (x.Area, x.TargetId, x.TargetId is null ? x.Target : null)).SelectMany(ForEachUser))
         {
-            var (section, error) = Open(group.Key.Area, group.Key.TargetId?.ToString("N"));
+            var (section, error) = Open(group.Key.Area, group.Key.TargetId?.ToString("N") ?? group.Items[0].Target);
             var changes = new List<Change>();
-            foreach (var x in section is null ? Enumerable.Empty<SettingItem>() : group)
+            foreach (var x in section is null ? new List<SettingItem>() : group.Items)
             {
                 var (found, notFound) = SettingsCatalog.Find(section!.Type, x.Setting);
                 if (found is null)
@@ -538,10 +668,18 @@ public partial class SettingsRunner
                     break;
                 }
 
-                changes.Add(new Change(x, found, JsonNode.Parse(x.Value)));
+                var (value, unknown) = FromNames(section, found, JsonDocument.Parse(x.Value).RootElement);
+                if (unknown is not null)
+                {
+                    error = unknown;
+                    section = null;
+                    break;
+                }
+
+                changes.Add(new Change(x, found, JsonNode.Parse(value.GetRawText())));
             }
 
-            yield return (section, changes, section is null ? $"{group.First().Target ?? group.Key.Area}: {error}" : null);
+            yield return (section, changes, section is null ? $"{group.Items[0].Target ?? group.Key.Area}: {error}" : null);
         }
     }
 
@@ -624,6 +762,11 @@ public partial class SettingsRunner
         try
         {
             var (ok, result, detail, checks) = await Change_(id, address).ConfigureAwait(false);
+            if (ok && WaitForKeep(id, checks, detail) is { } waiting)
+            {
+                return waiting;
+            }
+
             var p = _store.Transition(id, ProposalStatus.Running, x =>
             {
                 x.Status = ok ? ProposalStatus.Done : ProposalStatus.Failed;
@@ -678,6 +821,8 @@ public partial class SettingsRunner
                 })).ToList(),
             };
             Write(undoPath, undo);
+            var networkFile = work.FirstOrDefault(w => w.Section.Area == Network).Section?.File;
+            _oldNetwork = networkFile is not null && File.Exists(networkFile) ? File.ReadAllText(networkFile) : null;
 
             foreach (var w in work)
             {
@@ -742,7 +887,8 @@ public partial class SettingsRunner
                 }
 
                 Write(undoPath, undo);
-                var n = work.Sum(w => w.Changes.Count);
+                // The number asked for, not the number of people it was done for: that would tell the agent how many there are.
+                var n = _store.Proposal(id)!.Settings!.Items.Count;
                 return (true, $"Done. {n} setting{(n == 1 ? " has" : "s have")} the new value{(n == 1 ? string.Empty : "s")} and the server passed its checks.", Joined(details), checks);
             }
 
@@ -876,6 +1022,7 @@ public partial class SettingsRunner
             {
                 x.Settings!.UndoneUtc = DateTime.UtcNow;
                 x.Settings.UndoneBy = by;
+                x.Settings.RestartNeeded = undo.Entries.Any(e => e.Area == Network && NetworkSettings.NeedsRestart(e.Property) && !SettingsCatalog.Same(e.Old, e.New));
                 x.Result += " Undone later by the administrator.";
             });
             RemoveUndo(UndoPath(id), true);
@@ -908,6 +1055,12 @@ public partial class SettingsRunner
     {
         foreach (var p in _store.Proposals().Where(x => x.Settings is not null && x.Status == ProposalStatus.Running))
         {
+            if (p.Settings!.Keep is not null)
+            {
+                KeepAfterStart(p);
+                continue;
+            }
+
             var path = UndoPath(p.Id);
             var details = new List<string>();
             var back = true;
@@ -985,7 +1138,21 @@ public partial class SettingsRunner
 
     // ---------------- Reading and saving ----------------
 
-    private static JsonObject ToJson(Section s) => (JsonObject)JsonSerializer.SerializeToNode(s.Load(), s.Type, SettingsCatalog.Json)!;
+    private static JsonObject ToJson(Section s)
+    {
+        var json = (JsonObject)JsonSerializer.SerializeToNode(s.Load(), s.Type, SettingsCatalog.Json)!;
+        if (s.Area == Users)
+        {
+            // Changes by itself, whenever someone mistypes a password or the user is saved.
+            json.Remove(nameof(UserPolicy.InvalidLoginAttemptCount));
+            foreach (var x in (json[nameof(UserPolicy.AccessSchedules)] as JsonArray)?.OfType<JsonObject>() ?? Enumerable.Empty<JsonObject>())
+            {
+                x.Remove("Id");
+            }
+        }
+
+        return json;
+    }
 
     /// <summary>What Jellyfin would read after a restart, or null when there is no such file.</summary>
     private JsonObject? FromFile(Section s) => s.File is not null && File.Exists(s.File)
@@ -998,6 +1165,12 @@ public partial class SettingsRunner
     /// <summary>Whether reading these settings and saving them unchanged keeps all of them.</summary>
     private bool SurvivesSaving(Section s)
     {
+        // These live in Jellyfin's database, not in a file, and are its own types. What they lose is not saved by Jellyfin either.
+        if (IsUserArea(s.Area) || s.Area == Tasks)
+        {
+            return true;
+        }
+
         try
         {
             var now = s.Load();
@@ -1066,6 +1239,12 @@ public class SettingsRecovery : BackgroundService
         _logger = logger;
     }
 
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await base.StopAsync(cancellationToken).ConfigureAwait(false);
+        await _runner.CheckBeforeRestart().ConfigureAwait(false);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try
@@ -1076,6 +1255,11 @@ public class SettingsRecovery : BackgroundService
             }
 
             await _runner.RecoverOnce().ConfigureAwait(false);
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(3), stoppingToken).ConfigureAwait(false);
+                await _runner.UndoIfNotKept().ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException)
         {

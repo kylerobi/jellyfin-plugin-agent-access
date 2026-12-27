@@ -14,6 +14,12 @@ diagnose and manage it without an administrator API key, a password, or the abil
   in the Dashboard until you press **Approve and run**, and then runs from your browser with your own sign-in. The plugin never holds an
   administrator key.
 
+- **It can hide everything.** A token set to **Hide everything** reads nothing about your server. The agent names what to
+  change or check, the server does the work and checks it, and the agent gets back whether it worked. New tokens start
+  this way.
+- **It undoes what breaks.** Settings changed by name are checked afterwards and put back by themselves when something
+  stopped working. Network changes come back after 5 minutes unless you press **Keep**.
+
 ![The "Waiting for you" tab with four requests from an agent](docs/screenshots/waiting.png)
 
 ## Contents
@@ -25,6 +31,9 @@ diagnose and manage it without an administrator API key, a password, or the abil
 - [What an agent can read](#what-an-agent-can-read)
 - [What is always hidden](#what-is-always-hidden)
 - [How an agent proposes changes](#how-an-agent-proposes-changes)
+- [Hide everything](#hide-everything)
+- [Ready-made checks](#ready-made-checks)
+- [Long jobs](#long-jobs)
 - [Threads](#threads)
 - [API reference with real responses](#api-reference-with-real-responses)
 - [Errors](#errors)
@@ -51,7 +60,7 @@ diagnose and manage it without an administrator API key, a password, or the abil
 - Reads come straight from Jellyfin's own services and pass through a redaction step. No scope can turn that step off.
 - Changes are stored as proposals. When you approve one, the Dashboard page makes the Jellyfin API call from your
   browser with your session, then reports the result back to the plugin. A copied agent token can't do that.
-- Settings changed by name (`changeSettings`) and title refreshes run on the server instead, and only after you approve
+- Settings changed by name (`changeSettings`), long jobs (`runJob`) and title refreshes run on the server instead, and only after you approve
   them. The server checks a settings change afterwards and puts the old values back by itself if something broke.
 
 ## Install
@@ -154,6 +163,18 @@ Settings changed by name come as one table with the current and new values, whic
 as a folder that doesn't exist, the card says so and can't be approved. See
 [Changing settings by name](#changing-settings-by-name).
 
+A network change can lock you out, so approving it isn't the end. It then shows **Keep** and **Undo now** at the top of this tab,
+with a countdown of 5 minutes. Check that you still reach Jellyfin the way you need to, then press **Keep**. If you do nothing,
+the old settings come back by themselves. A change that needs a restart (ports, HTTPS, addresses to listen on, known
+proxies) shows **Restart Jellyfin now** first, and the 5 minutes start after the restart. Just before the restart, Agent Access checks
+once more that the port is free and the certificate opens, and puts the old settings back if not. If Jellyfin stops while it starts with the
+new settings, start it again: the old ones are then put back. See
+[Getting back in by hand](#getting-back-in-by-hand) if even that doesn't help.
+
+A plugin that makes restarts wait until nobody is watching holds these restarts too.
+
+A long job, such as a library scan, shows a progress bar and a **Stop** button here while it runs. You can close the page.
+
 A multi-step proposal. The steps run in order and stop at the first failure:
 
 ![Card for a two-step proposal](docs/screenshots/card-multi-step.png)
@@ -205,6 +226,9 @@ first token was revoked or replaced).
 ![A thread with an agent update, a granted scope and a finished proposal](docs/screenshots/thread.png)
 
 ### Tokens
+
+**Hide everything** is ticked for a new token. Untick it to choose what the token can read. Tokens made before this option
+existed keep their scopes. See [Hide everything](#hide-everything).
 
 Each token shows its scopes, with time-limited ones in amber, plus where it may be used from and when and where it
 was last used. The buttons:
@@ -362,6 +386,79 @@ A log line read without the `paths` scope:
 [INF] MediaBrowser.Providers.Movies.MovieMetadataService: Error in "The Open Movie Database" for "[library:Movies]/Signal Lost (2017)/Signal Lost (2017).mkv"
 ```
 
+## Hide everything
+
+A token with **Hide everything** ticked reads nothing about your server, whatever its scopes are. It still gets work done,
+because it only has to name things:
+
+- It can propose anything that any other token can. You see the current values, the lists and the details; the agent doesn't.
+- It gets back the state, whether each check passed, and counts. It never gets what Jellyfin answered.
+- `GET /Settings` still lists the names, types and choices of settings, but not their values, and not which plugins,
+  libraries or tasks you have.
+- It can't ask for scopes. If it is stuck, it says what it needs, and you decide whether to share it.
+
+**Share details with the agent**, in History, is how you give it one detail. It opens a text box with what was found, with
+passwords, keys, addresses and user names already hidden. Edit it, then press **Share this text**. The agent gets exactly that text
+and nothing else.
+
+What it can still find out: whether a library, plugin or task that it names exists, because a wrong name is refused right
+away so that it can correct it. Whether a user exists is never told. A check's counts and the outcome of a change also say a
+little about your server, such as "1 of 3 disks has less than 5 GB free". Anything written in the chat with the agent is
+outside this plugin's control.
+
+It also saves the agent work: one short proposal, one request that waits for the result, and no settings to read or
+compare.
+
+## Ready-made checks
+
+`GET /Checks/all`, or one of these by name. They only read, so they need no scope and no approval:
+
+| Check | What it looks at |
+| --- | --- |
+| `server` | Jellyfin and its web client answer, no restart is pending, and library folders can be reached. |
+| `plugins` | Plugins that failed to load or don't support this Jellyfin version. |
+| `metadata` | Metadata sites that kept answering with errors in the last 24 hours. |
+| `playback` | A one-second test video can be encoded with the saved settings, and videos that failed in the last 24 hours. |
+| `tasks` | Scheduled tasks whose last run failed. |
+| `disk` | Disks with less than 5 GB free. |
+
+The agent gets `OK` or `ATTENTION` and a count:
+
+```json
+{
+  "Id": "5cfc0e0e6f0c4e4bb2c7ac5f5cf1ae0a",
+  "Results": [
+    { "Check": "plugins", "Result": "ATTENTION", "Summary": "2 plugins need attention." }
+  ],
+  "Next": "The administrator sees the details in History and can share them; then they are in Shared in GET /AgentAccess/Api/Proposals/{Id}."
+}
+```
+
+Which plugins, and why, is in History, where you can share it. An answer is reused for a minute.
+
+## Long jobs
+
+```json
+{
+  "title": "...", "description": "...", "reason": "...", "sensitiveInfo": [],
+  "runJob": { "job": "scanLibrary", "target": "Movies", "maxHours": 6 }
+}
+```
+
+| Job | What it does |
+| --- | --- |
+| `scanLibrary` | Finds new, changed and removed files in one library. |
+| `fillInLibrary` | Looks up missing details and images in one library. Nothing that is already there is replaced. |
+| `runTask` | Runs a scheduled task by its name. |
+
+- `target` is the library's or task's name. Libraries need the `libraries` scope and tasks the `tasks` scope, unless the
+  token hides everything.
+- It runs on the server, one job at a time, and ends after `maxHours` (1 to 48, normally 6), when you press **Stop**, or
+  when access is paused or the token is revoked. A job that a restart cuts off is marked as failed and isn't started again.
+- `fillInLibrary` stops when a metadata site answers with 5 errors. `ignoreErrorsFrom` names sites to leave out of that.
+- The server is checked afterwards, as it is after a settings change. The agent gets the percentage, counts and the names
+  of metadata sites that answered with errors, so it can suggest leaving one out.
+
 ## How an agent proposes changes
 
 A proposal is one Jellyfin API call (POST, PUT, DELETE or PATCH, with a path relative to the server root), or `steps`
@@ -376,6 +473,7 @@ with several calls. Four fields are required, because they are what you read bef
 | `method`, `path`, `body` | one call | The Jellyfin API call. |
 | `steps` | several calls | `[{ "description", "method", "path", "body" }, …]`, run in order, stopping at the first failure. At most 20, or what the administrator set under **Settings → Most steps in one proposal** (up to 100). |
 | `changeSettings` | instead of a call | See [Changing settings by name](#changing-settings-by-name). The easiest way to change settings. |
+| `runJob` | instead of a call | See [Long jobs](#long-jobs). |
 | `refreshTitles` | instead of a call | See [Refreshing shows with untranslated titles](#refreshing-shows-with-untranslated-titles). |
 | `threadId` | no | Files the proposal under a thread. |
 
@@ -435,6 +533,8 @@ All paths are under `/AgentAccess/Api`. Every request needs the `X-Agent-Token` 
 | Request | Scope |
 | --- | --- |
 | `GET /Help`, `GET /Me` | any token |
+| `GET /Checks`, `GET /Checks/{name}`, `GET /Checks/all` | any token |
+| `GET /Settings?area=&target=&search=` | any token; `plugins` for plugin settings |
 | `GET /System` | `system` |
 | `GET /Plugins` | `plugins` |
 | `GET /Tasks` | `tasks` |
@@ -448,7 +548,7 @@ All paths are under `/AgentAccess/Api`. Every request needs the `X-Agent-Token` 
 | `GET /Users` | `users` |
 | `GET /Config/Server`, `GET /Config/Server/Keys`, `GET /Config/Server/{key}` | `config` |
 | `GET /Config/Plugins/{idOrName}` | `config` + plugin ticked |
-| `POST /Proposals`, `GET /Proposals`, `GET /Proposals/{id}`, `DELETE /Proposals/{id}` | can propose |
+| `POST /Proposals`, `GET /Proposals`, `GET /Proposals/{id}?wait=50`, `DELETE /Proposals/{id}` | can propose |
 | `POST /ScopeRequests` | any token |
 | `GET /Threads`, `GET /Threads/{id}`, `POST /Threads`, `POST /Threads/{id}/Updates`, `POST /Threads/{id}/Close` | any token |
 
@@ -766,13 +866,29 @@ current values:
     { "area": "server", "setting": "MaxResumePct", "value": 95 },
     { "area": "encoding", "setting": "H264Crf", "value": 22 },
     { "area": "library", "target": "Movies", "setting": "TypeOptions.Movie.MetadataFetchers", "value": ["TheMovieDb"] },
-    { "area": "plugin", "target": "TMDb Box Sets", "setting": "MinimumNumberOfMovies", "value": 3 }
+    { "area": "plugin", "target": "TMDb Box Sets", "setting": "MinimumNumberOfMovies", "value": 3 },
+    { "area": "user", "target": "everyone", "setting": "EnableContentDownloading", "value": false },
+    { "area": "userpreferences", "target": "Alice", "setting": "SubtitleMode", "value": "Always" },
+    { "area": "task", "target": "Scan Media Library", "setting": "Schedule", "value": ["daily 03:00, at most 4 hours"] },
+    { "area": "network", "setting": "EnableRemoteAccess", "value": false }
   ]
 }
 ```
 
 `GET /Settings` lists the areas. `?area=encoding`, `?area=plugin&target=<name>` and `?search=language` list names, types,
-limits and choices, never the current values. Plugin settings need the `plugins` scope; nothing else is needed.
+limits and choices, never the current values. Plugin settings need the `plugins` scope and
+task schedules the `tasks` scope; nothing else is needed.
+
+- **Users:** `user` holds permissions and `userpreferences` a person's language, subtitle and home screen choices.
+  `everyone` means everyone who isn't an administrator. Libraries go by name, for example `EnableAllFolders` false together
+  with `EnabledFolders` `["Movies"]`. Making someone an administrator and the sign-in method can't be changed. Disabling
+  an account counts as a destructive change, and an administrator's account is never disabled this way. An agent without the
+  `users` scope isn't told whether a user exists; you see it on the card.
+- **Task schedules:** `daily 03:00`, `weekly sunday 03:00`, `every 6 hours`, `every 30 minutes` or `at startup`, each with
+  `, at most 4 hours` if you like. `[]` means that the task never runs by itself.
+- **Network:** ports that are in use, a certificate that can't be opened and addresses the server doesn't have can't be
+  approved. The base address and the certificate password can't be changed this way. The change is undone after 5 minutes
+  unless you press **Keep**; see [Waiting for you](#waiting-for-you).
 
 What happens:
 
@@ -787,10 +903,21 @@ What happens:
 5. The agent reads PASS or FAIL for each check in `Settings.Checks` in `GET /Proposals/{id}`. Details that say something
    about your server are only in History.
 
-Not covered: network and database settings, where a mistake can cut you off from the server, library folders, and lists of
+Not covered: database settings, library folders, and lists of
 entries such as plugin repositories. Use a normal proposal for those. A plugin that adjusts its own settings when they're
 saved can do so; History says which ones changed. The checks can't tell whether a plugin does what you want with a new
 value.
+
+### Getting back in by hand
+
+If a network change leaves Jellyfin unreachable and the old settings didn't come back:
+
+1. Stop Jellyfin.
+2. In Jellyfin's `plugins/configurations/AgentAccess/` folder, look for `network-before.xml`. If it's there, copy it over
+   `network.xml` in Jellyfin's configuration folder (`config/` in Docker).
+3. If it isn't there, open that `network.xml` and correct the setting, for example
+   `<InternalHttpPort>8096</InternalHttpPort>` or `<EnableRemoteAccess>true</EnableRemoteAccess>`.
+4. Start Jellyfin.
 
 ### Changing one library option
 
@@ -890,6 +1017,21 @@ back one PASS, FAIL or NOT CHECKED line per check and the values it asked for (s
 }
 ```
 
+Add `?wait=50` to let the server answer as soon as the proposal is decided and finished, or after that many seconds (50 at most).
+One such request replaces many. `Shared` holds what the administrator shared.
+
+A token that hides everything gets a short answer:
+
+```json
+{
+  "Id": "2b1c5b7a0d7c4d4b9b7e8d0f0a6f1c33",
+  "Status": "Done",
+  "Title": "Set the metadata language",
+  "Result": "Done. 1 setting has the new value and the server passed its checks.",
+  "Checks": [ "PASS The new values were saved", "PASS No other setting changed", "PASS Jellyfin still answers", … ]
+}
+```
+
 `DELETE /Proposals/{id}` cancels a proposal that is still pending.
 
 ## Errors
@@ -916,6 +1058,7 @@ Every refusal is JSON with the same shape:
 | `locked_out` | 429 | Too many wrong tokens from this address; 15-minute lockout. |
 | `too_large` | 413 | Request over 1 MB. |
 | `scope_missing` | 403 | The token lacks the scope; `next` is the scope request to send. |
+| `everything_hidden` | 403 | The token hides everything, so it can't read this or ask for a scope. |
 | `read_only_token` | 403 | The token can't propose changes. |
 | `unknown_endpoint` | 404 | No such endpoint. |
 | `unknown_scope` | 400 | Scope request for a scope that doesn't exist. |
@@ -1049,7 +1192,16 @@ You can reach the Jellyfin server only through the `agent-access` command (Agent
   Don't read the settings first, and don't check the result yourself: the server reports PASS or FAIL for each check.
 - If a request is refused, read `code`, `adminSetting` and `next`, and tell the administrator exactly what to change
   instead of trying another way around it.
-- After the administrator approves, read GET /Proposals/{id} to confirm the result.
+- To see whether something is wrong, run GET /Checks/all instead of reading logs and settings.
+- After sending a proposal, use GET /Proposals/{id}?wait=50 to wait for the result.
+```
+
+For a token that hides everything, this is enough:
+
+```text
+You can reach the Jellyfin server only through the `agent-access` command. You can't see anything on it, on purpose.
+Run `agent-access GET /Help` once and follow it. Name what to change or check, and trust the result you get back.
+If you need a detail, ask the administrator to share it.
 ```
 
 ## Compatibility
@@ -1057,7 +1209,7 @@ You can reach the Jellyfin server only through the `agent-access` command (Agent
 - **Required:** Jellyfin 12 or newer. No other plugin is needed.
 - **Optional plugins:** none are needed, but it can read and propose changes to other plugins' settings. Each plugin's settings are listed on the **Plugin settings** tab and are readable only when ticked. Plugins that store email addresses ([Account Requests](https://github.com/kylerobi/jellyfin-plugin-account-requests), [Password Reset](https://github.com/kylerobi/jellyfin-plugin-password-reset), [Email Hub](https://github.com/kylerobi/jellyfin-plugin-email-hub)) have their contact fields hidden as well.
 - **Works with:** any AI assistant or script that can send an HTTP request with a header. The optional locked install is for Linux hosts.
-- **Tested with:** Jellyfin 12.4 in Docker with a demo server, token creation, every read scope, proposals (single and multi-step), threads, tests, plugin installs, scheduled tasks and the restart warning; settings by name on nearly every server, library and transcoding setting, and on 44 plugins with 46 installed together (among them Intro Skipper, Jellyfin Enhanced, JavaScript Injector, File Transformation, Streamyfin, Webhook, TheTVDB, TMDb Box Sets, AniDB, LDAP and Open Subtitles). Plugins that keep only lists of entries, such as SSO, Trakt and Simkl, run alongside it but have nothing to change by name; and on a real server in daily use. The screenshots here come from a demo server with made-up data. Not tested: Jellyfin before 12, a reverse proxy that doesn't pass the client's address on (see "Behind a reverse proxy" below).
+- **Tested with:** Jellyfin 12.4 in Docker with a demo server, token creation, every read scope, proposals (single and multi-step), threads, tests, plugin installs, scheduled tasks and the restart warning; user permissions and preferences, task schedules, library scans and jobs that stop by themselves, network changes with Keep, undo after 5 minutes and a failed start; settings by name on nearly every server, library and transcoding setting, and on 44 plugins with 46 installed together (among them Intro Skipper, Jellyfin Enhanced, JavaScript Injector, File Transformation, Streamyfin, Webhook, TheTVDB, TMDb Box Sets, AniDB, LDAP and Open Subtitles). Plugins that keep only lists of entries, such as SSO, Trakt and Simkl, run alongside it but have nothing to change by name; and on a real server in daily use. The screenshots here come from a demo server with made-up data. Not tested: Jellyfin before 12, turning on HTTPS by proposal, real graphics cards, a reverse proxy that doesn't pass the client's address on (see "Behind a reverse proxy" below).
 
 ## Security measures
 
@@ -1071,8 +1223,11 @@ You can reach the Jellyfin server only through the `agent-access` command (Agent
 | Rate limits and lockout | Requests per minute per token. An address that sends wrong tokens is locked out for 15 minutes. |
 | Checked before reading | Token, address, rate and scope are checked before the request body is read. Bodies over 1 MB are refused. |
 | Scopes | Sensitive reads are off by default and can be granted for a limited time or for one thread. |
+| Hide everything | On for new tokens. The agent reads nothing, whatever its scopes, and gets outcomes and counts. You share a detail by sending the exact text you see. |
+| Keep | Network changes come back after 5 minutes unless you press **Keep**, also when Jellyfin didn't start with them. |
+| Users | Administrator rights and the sign-in method can't be changed by name. An agent without the `users` scope can't find out who has an account by guessing. |
 | Redaction | Secrets, emails and private addresses are hidden everywhere. Names and paths are hidden unless allowed. |
-| No admin key | Approved API calls run from the administrator's browser with their own sign-in. Settings changed by name and title refreshes run inside the plugin after approval. |
+| No admin key | Approved API calls run from the administrator's browser with their own sign-in. Settings changed by name, long jobs and title refreshes run inside the plugin after approval. |
 | Checked and undoable | Settings changed by name are checked afterwards, put back if something broke, and can be undone for 30 days. The old values are in a file only Jellyfin can read. |
 | Folders Jellyfin empties | Jellyfin deletes old files in its transcoding and cache folders. Settings changed by name accept only an empty folder there, and other proposals carry a warning. |
 | Graphics device names | Only a device name is accepted, because Jellyfin puts it on ffmpeg's command line. |
