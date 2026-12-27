@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.1.0.161",
+        "changelog": "- A running test now shows a progress bar and which step it is on.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-1.1.0.161/agent-access_1.1.0.161.zip",
+        "checksum": "f7a30337a33d042407fbbee4715ce59c",
+        "timestamp": "2026-12-27T00:30:26Z"
+      },
+      {
         "version": "1.0.7.158",
         "changelog": "- New: tests. An assistant can now ask to run read-only checks on your server. The card lists every check and what comes back, the full answers never reach the assistant, and History shows exactly what was sent back.",
         "targetAbi": "12.0.0.0",
