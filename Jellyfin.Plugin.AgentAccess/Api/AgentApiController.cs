@@ -27,9 +27,11 @@ public class AgentApiController : ControllerBase
     private readonly AccessStore _store;
     private readonly AuditLog _audit;
     private readonly TitleRefresher _refresher;
+    private readonly SettingsRunner _settings;
 
-    public AgentApiController(ServerReader reader, AccessStore store, AuditLog audit, TitleRefresher refresher)
+    public AgentApiController(ServerReader reader, AccessStore store, AuditLog audit, TitleRefresher refresher, SettingsRunner settings)
     {
+        _settings = settings;
         _refresher = refresher;
         _reader = reader;
         _store = store;
@@ -107,6 +109,8 @@ public class AgentApiController : ControllerBase
             "POST /AgentAccess/Api/ScopeRequests  { \"scope\": \"logs\", \"reason\": \"...\", \"hours\": 1 }",
             "POST /AgentAccess/Api/ScopeRequests  { \"pluginId\": \"<id or name>\", \"reason\": \"...\" }  — asks the administrator to tick one plugin as readable (applies to every token with the config scope; takes effect at once, no restart or new token).",
             "To test something without exposing the answers: POST /AgentAccess/Api/Proposals { \"test\": true, \"title\", \"description\", \"reason\", \"sensitiveInfo\": [...], \"receives\": [\"what you will get back, in plain words\"], \"steps\": [ { \"description\": \"...\", \"method\": \"GET\", \"path\": \"/Plugins\", \"checks\": [ { \"path\": \"length\", \"op\": \"min\", \"value\": \"1\" } ], \"returns\": [ \"[0].Version\" ] } ] }. GET steps only. Checks: exists, missing, equals, notEquals, min, max, contains, notContains on a path into the JSON answer (Items[0].Name, Plugins.length; empty path = HTTP status). Steps run even if an earlier one answers with an error. Hidden values can't be checked, only whether they exist. You get only PASS/FAIL/NOT CHECKED lines and the returned values (redacted), read with GET /Proposals/{id}.",
+            "To change settings, prefer changeSettings: POST /AgentAccess/Api/Proposals { \"title\", \"description\", \"reason\", \"sensitiveInfo\": [], \"changeSettings\": [ { \"area\": \"server\", \"setting\": \"MaxResumePct\", \"value\": 95 }, { \"area\": \"library\", \"target\": \"Movies\", \"setting\": \"TypeOptions.Movie.MetadataFetchers\", \"value\": [\"TheMovieDb\"] }, { \"area\": \"plugin\", \"target\": \"<name>\", \"setting\": \"...\", \"value\": ... } ] }. Send only what should change: you don't need to read the settings first, and everything else is kept. When approved, the server makes the change, checks that the values were saved, nothing else changed and Jellyfin still works, and puts everything back by itself if a check fails. Read the outcome and the PASS/FAIL checks in Settings in GET /Proposals/{id}; there's no need to check anything yourself. Not for network and database settings or lists of entries such as repositories.",
+            "GET /AgentAccess/Api/Settings lists the areas; ?area=encoding, ?area=plugin&target=<name> and ?search=language list setting names, types and choices (never the current values). No scope needed, except plugins for plugin settings.",
             "To change a library's options (such as its metadata language), propose POST /Library/VirtualFolders/LibraryOptions with body { \"Id\": \"<ItemId from GET /Libraries>\", \"LibraryOptions\": { \"PreferredMetadataLanguage\": \"en\" } }. Send only the options to change: everything else, folder paths included, is kept as it is when the administrator approves. PathInfos is refused.",
             "To fix shows whose titles are in Japanese, Chinese or Korean characters (after changing the library's metadata language): POST /AgentAccess/Api/Proposals { \"title\", \"description\", \"reason\", \"sensitiveInfo\": [], \"refreshTitles\": { \"library\": \"<name or ItemId>\", \"stopAt\": \"2026-01-31T01:30:00-05:00\", \"batchSize\": 5, \"pauseSeconds\": 30, \"ignoreErrorsFrom\": [] } }. The server finds the shows and the administrator sees them; you never get titles or ids. It replaces all metadata, a few shows at a time, puts back descriptions that come back empty, and stops at stopAt (with a time zone, required) or when a metadata site answers with an error, unless that site's name (such as The Open Movie Database) is in ignoreErrorsFrom. Counts are in Refresh in GET /Proposals/{id}, also while it runs.",
             "GET /AgentAccess/Api/Proposals, GET /AgentAccess/Api/Proposals/{id}, DELETE /AgentAccess/Api/Proposals/{id} (cancel while pending)",
@@ -189,6 +193,50 @@ public class AgentApiController : ControllerBase
     [HttpGet("Users")]
     [AgentScope(Scopes.Users)]
     public object Users() => _reader.Users(Token);
+
+    /// <summary>
+    /// What can be changed with changeSettings: names, types and choices. Never the current values, so no scope is needed
+    /// for Jellyfin's own settings, which are the same on every server. Installed plugins need the plugins scope.
+    /// </summary>
+    [HttpGet("Settings")]
+    [AgentScope]
+    public IActionResult Settings([FromQuery] string? area = null, [FromQuery] string? target = null, [FromQuery] string? search = null)
+    {
+        const int Most = 150;
+        var plugins = Token.HasScope(Scopes.Plugins);
+        var isPlugin = string.Equals(area?.Trim(), SettingsRunner.PluginArea, StringComparison.OrdinalIgnoreCase);
+        if (isPlugin && !plugins)
+        {
+            return StatusCode(403, AgentError.Make("scope_missing", "Plugin settings need the plugins scope.", next: "Ask with POST /AgentAccess/Api/ScopeRequests {\"scope\":\"plugins\",\"reason\":\"...\"}"));
+        }
+
+        if (string.IsNullOrWhiteSpace(area) && string.IsNullOrWhiteSpace(search))
+        {
+            return Ok(new { Areas = _settings.Areas().Append(SettingsRunner.PluginArea), Plugins = plugins ? _settings.PluginNames() : null, Next = "Add ?area=server (or another area), ?area=plugin&target=<plugin name>, or ?search=<part of a name>." });
+        }
+
+        var found = new List<object>();
+        var total = 0;
+        foreach (var name in string.IsNullOrWhiteSpace(area) ? _settings.Areas() : new[] { area.Trim() })
+        {
+            var (list, error) = _settings.Describe(name, isPlugin ? target : null, plugins);
+            if (list is null)
+            {
+                return BadRequest(AgentError.Make("invalid_request", error!));
+            }
+
+            foreach (var e in list.Where(e => string.IsNullOrWhiteSpace(search) || e.Setting.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)))
+            {
+                if (++total <= Most)
+                {
+                    // Kept short: the agent pays for every word.
+                    found.Add(new { Area = string.IsNullOrWhiteSpace(area) ? name : null, e.Setting, e.Type, e.Choices, e.Limits, CanChange = e.CanChange ? (bool?)null : false, e.Note });
+                }
+            }
+        }
+
+        return Ok(new { Total = total, Settings = found, Note = total > Most ? $"Only the first {Most} are shown. Narrow it with search." : null });
+    }
 
     [HttpGet("Config/Server")]
     [AgentScope(Scopes.Config)]
@@ -326,6 +374,11 @@ public class AgentApiController : ControllerBase
             return ProposeRefresh(t, config, from, body, thread);
         }
 
+        if (body.ChangeSettings is not null)
+        {
+            return ProposeSettings(t, config, from, body, thread);
+        }
+
         var asked = body.Steps is { Count: > 0 }
             ? body.Steps
             : new List<StepBody> { new() { Description = body.Description, Method = body.Method, Path = body.Path, Body = body.Body } };
@@ -408,6 +461,7 @@ public class AgentApiController : ControllerBase
             }
 
             var resetRisk = _reader.ResetLinkRisk(method, path, json);
+            var folderRisk = _reader.CleanedFolderRisk(method, path, json);
 
             if (json.Contains("__REDACTED", StringComparison.Ordinal))
             {
@@ -459,7 +513,8 @@ public class AgentApiController : ControllerBase
                 Method = method,
                 Path = path,
                 Body = json,
-                Warning = codeRisk is not null ? "Runs new code or grants full control: " + codeRisk + " Read the whole body below before approving."
+                Warning = folderRisk is not null ? (codeRisk is not null ? "Runs new code or grants full control: " + codeRisk + " " : string.Empty) + folderRisk
+                    : codeRisk is not null ? "Runs new code or grants full control: " + codeRisk + " Read the whole body below before approving."
                     : harm is not null ? "Destructive: " + harm
                     : resetRisk is not null ? resetRisk
                     : ChangePolicy.Warn(method, path),
@@ -668,6 +723,76 @@ public class AgentApiController : ControllerBase
         };
         _store.AddProposal(p);
         _audit.Add(t.Name, t.Id, "propose", $"title refresh in {library.Name}: {p.Title}", "info", from);
+        return Ok(ForAgent(p));
+    }
+
+    /// <summary>
+    /// Settings to change by name. Every refusal here depends only on what the agent sent and what is installed, never on the
+    /// current values; those are only on the administrator's card.
+    /// </summary>
+    private IActionResult ProposeSettings(AgentToken t, PluginConfiguration config, string? from, ProposalBody body, AgentThread? thread)
+    {
+        var asked = body.ChangeSettings!;
+        if (body.Test == true || body.RefreshTitles is not null || body.Steps is { Count: > 0 } || !string.IsNullOrWhiteSpace(body.Method) || !string.IsNullOrWhiteSpace(body.Path) || body.Receives is { Count: > 0 })
+        {
+            return BadRequest(AgentError.Make("invalid_request", "changeSettings is a proposal of its own: leave out test, steps, method, path, receives and refreshTitles."));
+        }
+
+        var limit = config.StepLimit();
+        if (asked.Count == 0 || asked.Count > limit || asked.Any(x => x is null))
+        {
+            return BadRequest(AgentError.Make("invalid_request", $"Send 1 to {limit} settings in one proposal.", AgentError.SettingsPage + " → Settings → Most steps in one proposal", new { settings = asked.Count }));
+        }
+
+        if (!t.HasScope(Scopes.Plugins) && asked.Any(x => string.Equals(x.Area?.Trim(), SettingsRunner.PluginArea, StringComparison.OrdinalIgnoreCase)))
+        {
+            return StatusCode(403, AgentError.Make("scope_missing", "Changing plugin settings needs the plugins scope.", next: "Ask with POST /AgentAccess/Api/ScopeRequests {\"scope\":\"plugins\",\"reason\":\"...\"}"));
+        }
+
+        var (items, code, error) = _settings.Check(asked.Select(x => (x.Area, x.Target, x.Setting, x.Value)).ToList(), config);
+        if (items is null)
+        {
+            _audit.Add(t.Name, t.Id, "propose", $"settings: refused ({error})", "denied", from);
+            return BadRequest(AgentError.Make(code!, error!, code switch
+            {
+                "code_changes_disabled" => AgentError.SettingsPage + " → Settings → Allow proposals that install plugins, add plugin repositories, change scripts, CSS or HTML…",
+                "destructive_changes_disabled" => AgentError.SettingsPage + " → Settings → Allow proposals that delete things…",
+                _ => null,
+            }));
+        }
+
+        if (_store.PendingCount(t.Id) >= Math.Max(1, config.MaxPendingPerToken))
+        {
+            return StatusCode(429, AgentError.Make("too_many", "Too many proposals are waiting. Wait for the administrator, or cancel some."));
+        }
+
+        var noticed = new List<string> { "The agent doesn't get the current values, only whether the change and the checks worked." };
+        if (new[] { body.Title, body.Description, body.Reason }.Concat(body.SensitiveInfo!).Any(Text.HadHidden))
+        {
+            noticed.Add("The agent's text contained invisible or direction-changing characters. They were removed, so what you see is what it says.");
+        }
+
+        if (items.Any(x => BodyHasHidden(System.Text.Json.Nodes.JsonNode.Parse(x.Value))))
+        {
+            noticed.Add("A new value contains invisible or direction-changing characters. They're shown as codes on the card.");
+        }
+
+        var p = new Proposal
+        {
+            Kind = ProposalKind.Change,
+            ThreadId = thread?.Id,
+            TokenId = t.Id,
+            TokenName = t.Name,
+            Title = Clip(body.Title, 200),
+            Description = Clip(body.Description, 4000),
+            Reason = Clip(body.Reason, 4000),
+            SensitiveInfo = body.SensitiveInfo!.Select(x => Clip(x, 300)).Where(x => x.Length > 0).Take(20).ToList(),
+            Noticed = noticed,
+            Settings = new SettingsChange { Items = items },
+            ExpiresUtc = DateTime.UtcNow.AddHours(Math.Clamp(config.ProposalExpiryHours, 1, 24 * 30)),
+        };
+        _store.AddProposal(p);
+        _audit.Add(t.Name, t.Id, "propose", $"settings {string.Join(", ", items.Select(x => (x.Target ?? x.Area) + ": " + x.Setting))}: {p.Title}", "info", from);
         return Ok(ForAgent(p));
     }
 
@@ -939,7 +1064,14 @@ public class AgentApiController : ControllerBase
         p.IsTest,
         Receives = p.IsTest ? p.Receives : null,
         p.Refresh,
-        Steps = p.Kind == ProposalKind.Change && p.Refresh is null ? p.AllSteps().Select(x => new { x.Description, x.Method, x.Path, x.ResultStatus, x.Result, Checks = p.IsTest ? x.Checks : null, Returns = p.IsTest ? x.Returns : null, CheckResults = p.IsTest ? x.CheckResults : null, Returned = p.IsTest ? x.Returned : null }) : null,
+        Settings = p.Settings is null ? null : new
+        {
+            Items = p.Settings.Items.Select(x => new { x.Area, x.Target, x.Setting, Value = System.Text.Json.Nodes.JsonNode.Parse(x.Value) }),
+            Checks = p.Settings.Checks.Select(x => (x.Passed switch { true => "PASS ", false => "FAIL ", null => "NOT CHECKED " }) + x.Name),
+            p.Settings.RestartNeeded,
+            Undone = p.Settings.UndoneUtc is not null,
+        },
+        Steps = p.Kind == ProposalKind.Change && p.Refresh is null && p.Settings is null ? p.AllSteps().Select(x => new { x.Description, x.Method, x.Path, x.ResultStatus, x.Result, Checks = p.IsTest ? x.Checks : null, Returns = p.IsTest ? x.Returns : null, CheckResults = p.IsTest ? x.CheckResults : null, Returned = p.IsTest ? x.Returned : null }) : null,
         p.Scope,
         p.Hours,
         p.CreatedUtc,
@@ -987,6 +1119,9 @@ public class AgentApiController : ControllerBase
         /// <summary>Instead of steps: refresh the shows in a library whose titles are in Japanese, Chinese or Korean characters.</summary>
         public RefreshBody? RefreshTitles { get; set; }
 
+        /// <summary>Instead of steps: settings to change by name.</summary>
+        public List<SettingBody>? ChangeSettings { get; set; }
+
         /// <summary>For a test: what will be sent back, in plain words.</summary>
         public List<string>? Receives { get; set; }
 
@@ -997,6 +1132,20 @@ public class AgentApiController : ControllerBase
         public string? Path { get; set; }
 
         public JsonElement? Body { get; set; }
+    }
+
+    public class SettingBody
+    {
+        /// <summary>server, a section such as encoding, library or plugin.</summary>
+        public string? Area { get; set; }
+
+        /// <summary>The library's or plugin's name.</summary>
+        public string? Target { get; set; }
+
+        public string? Setting { get; set; }
+
+        /// <summary>Undefined when it was left out, which is not the same as null.</summary>
+        public JsonElement Value { get; set; }
     }
 
     public class RefreshBody

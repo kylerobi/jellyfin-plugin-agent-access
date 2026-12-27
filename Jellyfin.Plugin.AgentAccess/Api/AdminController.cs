@@ -18,9 +18,11 @@ public class AdminController : ControllerBase
     private readonly Redactor _redact;
     private readonly ServerReader _reader;
     private readonly TitleRefresher _refresher;
+    private readonly SettingsRunner _settings;
 
-    public AdminController(AccessStore store, AuditLog audit, Redactor redact, ServerReader reader, TitleRefresher refresher)
+    public AdminController(AccessStore store, AuditLog audit, Redactor redact, ServerReader reader, TitleRefresher refresher, SettingsRunner settings)
     {
+        _settings = settings;
         _refresher = refresher;
         _reader = reader;
         _store = store;
@@ -227,7 +229,7 @@ public class AdminController : ControllerBase
     /// it with the administrator's own sign-in and then reports the result. Each proposal can only be approved once.
     /// </summary>
     [HttpPost("Proposals/{id}/Approve")]
-    public IActionResult Approve([FromRoute] Guid id, [FromBody] ApproveBody? body)
+    public async Task<IActionResult> Approve([FromRoute] Guid id, [FromBody] ApproveBody? body)
     {
         if (Config.Paused)
         {
@@ -322,6 +324,11 @@ public class AdminController : ControllerBase
             return StartRefresh(p, token, body);
         }
 
+        if (p.Settings is not null)
+        {
+            return await ChangeSettings(p, token, body).ConfigureAwait(false);
+        }
+
         var running = _store.Transition(id, ProposalStatus.Pending, x =>
         {
             x.Status = ProposalStatus.Running;
@@ -375,6 +382,82 @@ public class AdminController : ControllerBase
         var what = running.Steps.Count > 1 ? $"{running.Steps.Count} steps" : $"{running.Method} {ChangePolicy.Split(running.Path).Path}";
         _audit.Add(Actor, token.Id, "approve", $"{what}: {running.Title}", "info", From);
         return Ok(running);
+    }
+
+    /// <summary>What a settings change would do: the current values next to the new ones. The agent never gets these.</summary>
+    [HttpGet("Proposals/{id}/Settings")]
+    public IActionResult PreviewSettings([FromRoute] Guid id)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return _store.Proposal(id) is { Settings: not null } p ? Ok(_settings.Show(p)) : NotFound(new { error = "No such settings change." });
+    }
+
+    /// <summary>Puts back the values a settings change replaced.</summary>
+    [HttpPost("Proposals/{id}/Undo")]
+    public async Task<IActionResult> UndoSettings([FromRoute] Guid id)
+    {
+        var problem = await _settings.Undo(id, AdminName, OwnAddress()).ConfigureAwait(false);
+        var p = _store.Proposal(id);
+        _audit.Add(Actor, p?.TokenId, "undo-settings", problem ?? p!.Title, problem is null ? "info" : "error", From);
+        return problem is null ? Ok(p) : Conflict(new { error = problem });
+    }
+
+    /// <summary>The address this very request came in on, which is known to work, for checking that the server still answers.</summary>
+    private Uri OwnAddress()
+    {
+        var c = HttpContext.Connection;
+        var ip = c.LocalIpAddress is null ? System.Net.IPAddress.Loopback : c.LocalIpAddress.IsIPv4MappedToIPv6 ? c.LocalIpAddress.MapToIPv4() : c.LocalIpAddress;
+        var secure = HttpContext.Features.Get<Microsoft.AspNetCore.Connections.Features.ITlsHandshakeFeature>() is not null;
+        return new UriBuilder(secure ? "https" : "http", ip.ToString(), c.LocalPort, Request.PathBase.Value?.TrimEnd('/') + "/").Uri;
+    }
+
+    private async Task<IActionResult> ChangeSettings(Proposal p, AgentToken token, ApproveBody? body)
+    {
+        var asked = p.Settings!.Items.Select(x => ((string?)x.Area, x.TargetId?.ToString("N"), (string?)x.Setting, System.Text.Json.JsonDocument.Parse(x.Value).RootElement)).ToList();
+        // Checked again at approval in case the block list, settings or plugins changed since it was proposed.
+        if (_settings.Check(asked, Config).Error is { } refusal)
+        {
+            return Conflict(new { error = refusal });
+        }
+
+        var now = _settings.Show(p);
+        if (now.Problems.Count > 0)
+        {
+            return Conflict(new { error = string.Join(" ", now.Problems) });
+        }
+
+        if (body?.Mark != now.Mark)
+        {
+            return Conflict(new { error = "One of these settings changed after this card was shown. Look at the new values and approve again." });
+        }
+
+        var running = _store.Transition(p.Id, ProposalStatus.Pending, x =>
+        {
+            x.Status = ProposalStatus.Running;
+            x.DecidedUtc = DateTime.UtcNow;
+            x.DecidedBy = AdminName;
+            x.Note = string.IsNullOrWhiteSpace(body.Note) ? null : body.Note.Trim();
+        });
+        if (running is null)
+        {
+            return Conflict(new { error = "This proposal was already decided." });
+        }
+
+        _audit.Add(Actor, token.Id, "approve", $"{p.Settings.Items.Count} setting(s): {p.Title}", "info", From);
+        // Not tied to this request: closing the page must not leave a change half checked.
+        var done = await _settings.Run(p.Id, OwnAddress()).ConfigureAwait(false);
+        if (done is null)
+        {
+            _store.Transition(p.Id, ProposalStatus.Running, x =>
+            {
+                x.Status = ProposalStatus.Pending;
+                x.DecidedUtc = null;
+                x.DecidedBy = null;
+            });
+            return Conflict(new { error = "Another settings change is running. Try again in a moment." });
+        }
+
+        return Ok(done);
     }
 
     /// <summary>The shows a title refresh would change, for the administrator to look through. The agent never gets these.</summary>
@@ -458,9 +541,9 @@ public class AdminController : ControllerBase
     public IActionResult Result([FromRoute] Guid id, [FromBody] ResultBody body)
     {
         var prop = _store.Proposal(id);
-        if (prop?.Refresh is not null)
+        if (prop?.Refresh is not null || prop?.Settings is not null)
         {
-            return Conflict(new { error = "A title refresh reports its own result." });
+            return Conflict(new { error = "This runs on the server and reports its own result." });
         }
 
         var token = prop is null ? null : _store.Token(prop.TokenId);
@@ -546,6 +629,7 @@ public class AdminController : ControllerBase
     public object ClearHistory()
     {
         var n = _store.ClearHistory();
+        _settings.Tidy();
         _audit.Add(Actor, null, "clear-history", $"{n} decided proposal(s) removed", "info", From);
         return new { Removed = n };
     }
@@ -745,6 +829,9 @@ public class AdminController : ControllerBase
 
         /// <summary>Title refreshes only: the shows the administrator left ticked.</summary>
         public List<Guid>? Shows { get; set; }
+
+        /// <summary>Settings changes only: the mark of the values the administrator was shown.</summary>
+        public string? Mark { get; set; }
     }
 
     public class RejectBody

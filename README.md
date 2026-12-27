@@ -51,6 +51,8 @@ diagnose and manage it without an administrator API key, a password, or the abil
 - Reads come straight from Jellyfin's own services and pass through a redaction step. No scope can turn that step off.
 - Changes are stored as proposals. When you approve one, the Dashboard page makes the Jellyfin API call from your
   browser with your session, then reports the result back to the plugin. A copied agent token can't do that.
+- Settings changed by name (`changeSettings`) and title refreshes run on the server instead, and only after you approve
+  them. The server checks a settings change afterwards and puts the old values back by itself if something broke.
 
 ## Install
 
@@ -148,6 +150,10 @@ A settings change:
 
 ![Card for a settings change with a Now/After table](docs/screenshots/card-settings-change.png)
 
+Settings changed by name come as one table with the current and new values, which only you see. If a value can't work, such
+as a folder that doesn't exist, the card says so and can't be approved. See
+[Changing settings by name](#changing-settings-by-name).
+
 A multi-step proposal. The steps run in order and stop at the first failure:
 
 ![Card for a two-step proposal](docs/screenshots/card-multi-step.png)
@@ -224,7 +230,8 @@ read.
 ### History and Audit log
 
 **History** keeps every decided proposal and request, with who decided it, when, and the HTTP status and start of the
-response (redacted). A multi-step proposal shows each step's result.
+response (redacted). A multi-step proposal shows each step's result. A settings change shows its checks and has an
+**Undo this change** button for 30 days. **Clear history** also removes the old values kept for it.
 
 ![A finished proposal in History](docs/screenshots/history-result.png)
 
@@ -368,10 +375,11 @@ with several calls. Four fields are required, because they are what you read bef
 | `sensitiveInfo` | yes | A list of sensitive information it needs or touches (user accounts, hidden settings, paths, logs, personal data), or `[]` for none. |
 | `method`, `path`, `body` | one call | The Jellyfin API call. |
 | `steps` | several calls | `[{ "description", "method", "path", "body" }, …]`, run in order, stopping at the first failure. At most 20, or what the administrator set under **Settings → Most steps in one proposal** (up to 100). |
+| `changeSettings` | instead of a call | See [Changing settings by name](#changing-settings-by-name). The easiest way to change settings. |
 | `refreshTitles` | instead of a call | See [Refreshing shows with untranslated titles](#refreshing-shows-with-untranslated-titles). |
 | `threadId` | no | Files the proposal under a thread. |
 
-To change settings, read the whole object from `Config`, change what's needed, and send the whole object back,
+To change settings, use `changeSettings` where you can. Otherwise read the whole object from `Config`, change what's needed, and send the whole object back,
 markers included.
 
 ### What is refused
@@ -746,6 +754,44 @@ The response is the stored proposal:
 }
 ```
 
+### Changing settings by name
+
+The agent sends only the settings it wants to change. It doesn't need to read anything first, and it never gets the
+current values:
+
+```json
+{
+  "title": "...", "description": "...", "reason": "...", "sensitiveInfo": [],
+  "changeSettings": [
+    { "area": "server", "setting": "MaxResumePct", "value": 95 },
+    { "area": "encoding", "setting": "H264Crf", "value": 22 },
+    { "area": "library", "target": "Movies", "setting": "TypeOptions.Movie.MetadataFetchers", "value": ["TheMovieDb"] },
+    { "area": "plugin", "target": "TMDb Box Sets", "setting": "MinimumNumberOfMovies", "value": 3 }
+  ]
+}
+```
+
+`GET /Settings` lists the areas. `?area=encoding`, `?area=plugin&target=<name>` and `?search=language` list names, types,
+limits and choices, never the current values. Plugin settings need the `plugins` scope; nothing else is needed.
+
+What happens:
+
+1. The proposal is checked when it arrives: names, types, limits, language codes and names of installed metadata sites. The
+   answer never depends on what is set now.
+2. You see the current and new values. If one of them changes before you approve, you're asked to look again.
+3. The server changes only those settings, then checks that they were saved (also in the settings file), that no other
+   setting changed, that Jellyfin and its web client still answer, that plugins and library folders are still there, and,
+   for transcoding settings, that a one-second test video can be encoded.
+4. If a check that worked before fails now, everything is put back. The same happens at the next start if Jellyfin stopped
+   halfway.
+5. The agent reads PASS or FAIL for each check in `Settings.Checks` in `GET /Proposals/{id}`. Details that say something
+   about your server are only in History.
+
+Not covered: network and database settings, where a mistake can cut you off from the server, library folders, and lists of
+entries such as plugin repositories. Use a normal proposal for those. A plugin that adjusts its own settings when they're
+saved can do so; History says which ones changed. The checks can't tell whether a plugin does what you want with a new
+value.
+
 ### Changing one library option
 
 Jellyfin replaces a library's whole options block, folder paths included. Send only what should change:
@@ -998,7 +1044,9 @@ You can reach the Jellyfin server only through the `agent-access` command (Agent
   SPACES at start or end) to spot problems. Send them back unchanged when you resend settings.
 - For work that takes more than one step, open a thread (POST /Threads) and post short updates as you go.
 - To change anything, send a proposal with a clear title, description (what it runs), reason (why) and sensitiveInfo
-  (what sensitive information it touches, or []). Read the whole settings object first and send it all back.
+  (what sensitive information it touches, or []).
+- To change settings, use changeSettings with only the settings to change. Find names with GET /Settings?search=...
+  Don't read the settings first, and don't check the result yourself: the server reports PASS or FAIL for each check.
 - If a request is refused, read `code`, `adminSetting` and `next`, and tell the administrator exactly what to change
   instead of trying another way around it.
 - After the administrator approves, read GET /Proposals/{id} to confirm the result.
@@ -1009,7 +1057,7 @@ You can reach the Jellyfin server only through the `agent-access` command (Agent
 - **Required:** Jellyfin 12 or newer. No other plugin is needed.
 - **Optional plugins:** none are needed, but it can read and propose changes to other plugins' settings. Each plugin's settings are listed on the **Plugin settings** tab and are readable only when ticked. Plugins that store email addresses ([Account Requests](https://github.com/kylerobi/jellyfin-plugin-account-requests), [Password Reset](https://github.com/kylerobi/jellyfin-plugin-password-reset), [Email Hub](https://github.com/kylerobi/jellyfin-plugin-email-hub)) have their contact fields hidden as well.
 - **Works with:** any AI assistant or script that can send an HTTP request with a header. The optional locked install is for Linux hosts.
-- **Tested with:** Jellyfin 12.4 in Docker with a demo server, token creation, every read scope, proposals (single and multi-step), threads, tests, plugin installs, scheduled tasks and the restart warning; and on a real server in daily use. The screenshots here come from a demo server with made-up data. Not tested: Jellyfin before 12, a reverse proxy that doesn't pass the client's address on (see "Behind a reverse proxy" below).
+- **Tested with:** Jellyfin 12.4 in Docker with a demo server, token creation, every read scope, proposals (single and multi-step), threads, tests, plugin installs, scheduled tasks and the restart warning; settings by name on every server, library and transcoding setting and on the settings of 46 plugins installed together (among them Intro Skipper, Jellyfin Enhanced, JavaScript Injector, File Transformation, Streamyfin, Webhook, Trakt, TheTVDB, TMDb Box Sets, LDAP, SSO and Open Subtitles); and on a real server in daily use. The screenshots here come from a demo server with made-up data. Not tested: Jellyfin before 12, a reverse proxy that doesn't pass the client's address on (see "Behind a reverse proxy" below).
 
 ## Security measures
 
@@ -1024,7 +1072,10 @@ You can reach the Jellyfin server only through the `agent-access` command (Agent
 | Checked before reading | Token, address, rate and scope are checked before the request body is read. Bodies over 1 MB are refused. |
 | Scopes | Sensitive reads are off by default and can be granted for a limited time or for one thread. |
 | Redaction | Secrets, emails and private addresses are hidden everywhere. Names and paths are hidden unless allowed. |
-| No admin key | Approved changes run from the administrator's browser with their own sign-in. |
+| No admin key | Approved API calls run from the administrator's browser with their own sign-in. Settings changed by name and title refreshes run inside the plugin after approval. |
+| Checked and undoable | Settings changed by name are checked afterwards, put back if something broke, and can be undone for 30 days. The old values are in a file only Jellyfin can read. |
+| Folders Jellyfin empties | Jellyfin deletes old files in its transcoding and cache folders. Settings changed by name accept only an empty folder there, and other proposals carry a warning. |
+| Graphics device names | Only a device name is accepted, because Jellyfin puts it on ffmpeg's command line. |
 | Fixed blocks | Sign-in, passwords, API keys, setup (including switching first-run setup back on), new accounts, password reset addresses, backups and Agent Access itself can never be proposed. |
 | Code guard | Plugin installs, repositories, CSS/HTML/scripts (in branding or any plugin's settings), the ffmpeg path, recording post-processors and making administrators count as code changes. Flags such as `IsAdministrator` and `IsDisabled` are read from the parsed JSON, in any letter case or escape. |
 | Log search | `contains=` matches the redacted text, so it can't be used to guess hidden values. |

@@ -51,7 +51,7 @@ public partial class Redactor
         return "__REDACTED:" + string.Join(", ", notes) + "__";
     }
 
-    private static bool IsSecretKey(string key, string value)
+    internal static bool IsSecretKey(string key, string value)
     {
         // Any other "...Key" holding a long random-looking value (license keys, keys of services not listed by name).
         // Site and public keys (Turnstile, reCAPTCHA, push public keys) are published in web pages by design.

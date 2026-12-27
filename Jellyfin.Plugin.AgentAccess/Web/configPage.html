@@ -83,6 +83,7 @@
                 #AgentAccessPage .aa-secret code { display: block; margin: .5em 0; padding: .5em .7em; border-radius: var(--aa-round); background: rgba(0,0,0,.4); font-size: 1.05em; user-select: all; overflow-wrap: anywhere; }
                 #AgentAccessPage details summary { cursor: pointer; opacity: .85; margin: .3em 0; }
                 #AgentAccessPage h2.sectionTitle { margin-top: 1.6em; }
+                #AgentAccessPage .aa-approve:disabled { opacity: .4; cursor: not-allowed; }
                 #AgentAccessPage .aa-danger { background: var(--aa-bad) !important; color: #fff !important; }
             </style>
 
@@ -104,7 +105,7 @@
 
             <!-- ============ Waiting ============ -->
             <div class="aa-tab aa-on" data-tab="waiting">
-                <p class="aa-meta" style="margin-top:0">Changes and read permissions that a token has asked for. Nothing happens until you approve it. An approved change runs from this page with your own sign-in.</p>
+                <p class="aa-meta" style="margin-top:0">Changes and read permissions that a token has asked for. Nothing happens until you approve it. An approved change runs from this page with your own sign-in. Settings changed by name run on the server, which checks them and can undo them.</p>
                 <div id="RunningList"></div>
                 <div id="PendingList"></div>
                 <div class="aa-msg" id="WaitingMsg"></div>
@@ -474,6 +475,54 @@
                     (ignore.length ? ', except ' + ignore.map(esc).join(', ') : '') + '.</div></div>';
             }
 
+            // Old and new values, for the administrator only; the agent never gets the old ones.
+            function loadSettingsPreview(id, card) {
+                var box = card.querySelector('.aa-settings');
+                var approve = card.querySelector('.aa-approve');
+                approve.disabled = true;
+                return api('GET', 'Proposals/' + id + '/Settings').then(function (r) {
+                    var rows = pick(r, 'Rows') || [];
+                    var problems = pick(r, 'Problems') || [];
+                    card.setAttribute('data-mark', pick(r, 'Mark'));
+                    var where = null;
+                    box.innerHTML = '<div class="aa-sec-h">What changes (only you see the current values)</div>' +
+                        '<table class="aa-diff"><thead><tr><th>Setting</th><th>Now</th><th>After</th></tr></thead><tbody>' + rows.map(function (x) {
+                            var head = pick(x, 'Where') === where ? '' : '<tr><td colspan="3"><b>' + esc(showHidden(pick(x, 'Where'))) + '</b></td></tr>';
+                            where = pick(x, 'Where');
+                            return head + '<tr><td>' + esc(showHidden(pick(x, 'Setting'))) + '</td><td class="aa-old"><div class="aa-cell">' + esc(showHidden(pick(x, 'Now'))) + '</div></td><td class="aa-new"><div class="aa-cell">' + esc(showHidden(pick(x, 'After'))) +
+                                (pick(x, 'Same') ? ' <span class="aa-meta">(already set)</span>' : '') + '</div></td></tr>' +
+                                (pick(x, 'Warning') ? '<tr><td colspan="3"><div class="aa-warnbox">' + esc(pick(x, 'Warning')) + '</div></td></tr>' : '');
+                        }).join('') + '</tbody></table>' +
+                        (problems.length ? '<div class="aa-warnbox"><b>This can\'t be approved yet.</b><ul>' + problems.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>'
+                            : '<div class="aa-meta">Everything else stays as it is. The server then checks that Jellyfin still works. If not, it puts the old values back by itself. You can also undo it later in History.</div>');
+                    approve.querySelector('span').textContent = 'Approve and change ' + rows.length + (rows.length === 1 ? ' setting' : ' settings');
+                    approve.disabled = !!problems.length || !rows.length;
+                }, function (e) { box.innerHTML = '<div class="aa-warnbox">The current values couldn\'t be loaded, so this can\'t be approved yet. ' + esc(e.message) + '</div>'; });
+            }
+
+            function settingValue(json) {
+                var v; try { v = JSON.parse(json); } catch (e) { return String(json); }
+                return typeof v === 'string' ? (v === '' ? '(empty)' : v) : (Array.isArray(v) && !v.length ? '(empty list)' : JSON.stringify(v));
+            }
+
+            function settingsHistory(p) {
+                var s = pick(p, 'Settings');
+                var checks = pick(s, 'Checks') || [];
+                var until = pick(s, 'UndoUntilUtc');
+                return '<ul>' + (pick(s, 'Items') || []).map(function (x) {
+                    return '<li>' + esc(pick(x, 'Target') || pick(x, 'Area')) + ': <b>' + esc(pick(x, 'Setting')) + '</b> → <code>' + esc(showHidden(settingValue(pick(x, 'Value')))) + '</code></li>';
+                }).join('') + '</ul>' +
+                    (checks.length ? '<div class="aa-sensbox"><div class="aa-sec-h">Checks after the change</div><ul>' + checks.map(function (c) {
+                        var ok = pick(c, 'Passed');
+                        return '<li>' + (ok === true ? '✓ ' : ok === false ? '✗ ' : '– ') + esc(pick(c, 'Name')) + (ok == null ? ' (didn\'t work before either, so it says nothing)' : '') + '</li>';
+                    }).join('') + '</ul></div>' : '') +
+                    (pick(s, 'RestartNeeded') ? '<div class="aa-cautionbox">Jellyfin says it needs a restart for something to take effect.</div>' : '') +
+                    (pick(s, 'AdminDetail') ? '<details><summary>Details (only you see this)</summary><div class="aa-reason">' + esc(showHidden(pick(s, 'AdminDetail'))) + '</div></details>' : '') +
+                    (pick(s, 'UndoneUtc') ? '<div class="aa-meta">Undone ' + esc(when(pick(s, 'UndoneUtc'))) + ' by ' + esc(pick(s, 'UndoneBy')) + '.</div>'
+                        : pick(p, 'Status') === 'Done' && until && new Date(until) > new Date()
+                            ? '<div class="aa-btns"><button is="emby-button" type="button" class="raised emby-button aa-undo" data-id="' + esc(pick(p, 'Id')) + '"><span>Undo this change</span></button><span class="aa-meta">Possible until ' + esc(when(until)) + '</span></div><div class="aa-msg"></div>' : '');
+            }
+
             // The shows are listed for the administrator only; the agent never gets them.
             function loadShows(id, card) {
                 var box = card.querySelector('.aa-shows');
@@ -584,7 +633,9 @@
                     if (refresh) {
                         html += refreshDetails(refresh) + '<div class="aa-warnbox">' + esc(pick(p, 'Warning')) + '</div><div class="aa-shows"><div class="aa-meta">Finding the shows…</div></div>';
                     }
-                    var steps = refresh ? [] : stepsOf(p);
+                    var settings = pick(p, 'Settings');
+                    if (settings) { html += '<div class="aa-settings"><div class="aa-meta">Loading the current values…</div></div>'; }
+                    var steps = refresh || settings ? [] : stepsOf(p);
                     steps.forEach(function (st, i) {
                         html += '<div class="aa-step">' +
                             (steps.length > 1 ? '<div class="aa-sec-h">Step ' + (i + 1) + ' of ' + steps.length + '</div><div class="aa-reason">' + esc(pick(st, 'Description')) + '</div>' : '') +
@@ -608,6 +659,8 @@
 
                 if (pick(p, 'Refresh')) {
                     loadShows(id, card);
+                } else if (pick(p, 'Settings')) {
+                    loadSettingsPreview(id, card);
                 } else if (!isScope) {
                     if (!pick(p, 'IsTest')) { stepsOf(p).forEach(function (st, i) { previewStep(st, card.querySelector('.aa-preview[data-step="' + i + '"]')); }); }
                     var watching = card.querySelector('.aa-watching');
@@ -622,10 +675,16 @@
 
                 card.querySelector('.aa-approve').addEventListener('click', function () {
                     var note = card.querySelector('.aa-note').value;
+                    all('.aa-approve').forEach(function (b) { b.setAttribute('data-was', b.disabled ? '1' : ''); });
                     all('.aa-approve, .aa-reject').forEach(function (b) { b.disabled = true; });
-                    msg.textContent = isScope ? 'Allowing…' : 'Running…'; msg.className = 'aa-msg';
+                    msg.textContent = isScope ? 'Allowing…' : (pick(p, 'Settings') ? 'Changing and checking. This takes up to a minute…' : 'Running…'); msg.className = 'aa-msg';
                     var done = pick(p, 'Refresh')
                         ? api('POST', 'Proposals/' + id + '/Approve', { Note: note, Shows: tickedShows(card) }).then(function () { return 'Started. It runs on the server, so you can close this page.'; })
+                        : pick(p, 'Settings')
+                        ? api('POST', 'Proposals/' + id + '/Approve', { Note: note, Mark: card.getAttribute('data-mark') }).then(function (r) {
+                            if (pick(r, 'Status') !== 'Done') { throw new Error(pick(r, 'Result')); }
+                            return pick(r, 'Result');
+                        })
                         : isScope
                         ? api('POST', 'Proposals/' + id + '/Approve', { Hours: card.querySelector('.aa-hours') ? parseInt(card.querySelector('.aa-hours').value, 10) : 0, Note: note })
                         : run(id, note, function (t) { msg.textContent = t; msg.className = 'aa-msg'; }, pick(p, 'IsTest') ? function (i, n) { showBar(card, i, n); } : null);
@@ -636,7 +695,7 @@
                         all('.aa-runbar, .aa-barlabel').forEach(function (b) { b.remove(); });
                         msg.textContent = e.message; msg.className = 'aa-msg aa-err';
                         setTimeout(load, 2500);
-                    }).finally(function () { all('.aa-approve, .aa-reject').forEach(function (b) { b.disabled = false; }); });
+                    }).finally(function () { all('.aa-reject').forEach(function (b) { b.disabled = false; }); all('.aa-approve').forEach(function (b) { b.disabled = b.getAttribute('data-was') === '1'; }); });
                 });
 
                 card.querySelector('.aa-reject').addEventListener('click', function () {
@@ -935,7 +994,7 @@
                 box.innerHTML = list.map(function (p) {
                     var st = pick(p, 'Status');
                     var isScope = pick(p, 'Kind') === 'Scope';
-                    var detail = isScope ? '' : (pick(p, 'Refresh') ? [] : stepsOf(p)).map(function (st, i, arr) {
+                    var detail = isScope ? '' : (pick(p, 'Settings') ? settingsHistory(p) : '') + (pick(p, 'Refresh') || pick(p, 'Settings') ? [] : stepsOf(p)).map(function (st, i, arr) {
                         var rs = pick(st, 'ResultStatus');
                         return '<div class="aa-call"><b>' + esc(pick(st, 'Method')) + '</b>' + esc(pick(st, 'Path')) +
                             (arr.length > 1 ? ' <span class="aa-meta">· step ' + (i + 1) + (rs != null ? ', answer ' + esc(rs) : ', not run') + '</span>' : '') + '</div>';
@@ -961,6 +1020,18 @@
                         (result ? '<details><summary>Result</summary><pre class="aa-json">' + esc(showHidden(result)) + '</pre></details>' : '') + '</div>';
                 }).join('');
             }
+
+            $('HistoryList').addEventListener('click', function (ev) {
+                var b = ev.target.closest('.aa-undo');
+                if (!b) { return; }
+                var msg = b.closest('.aa-card').querySelector('.aa-msg');
+                b.disabled = true;
+                msg.textContent = 'Putting the old values back…'; msg.className = 'aa-msg';
+                api('POST', 'Proposals/' + b.getAttribute('data-id') + '/Undo').then(function () {
+                    msg.textContent = 'Undone.'; msg.className = 'aa-msg aa-ok';
+                    setTimeout(load, 1200);
+                }, function (e) { b.disabled = false; msg.textContent = e.message; msg.className = 'aa-msg aa-err'; });
+            });
 
             $('ClearHistoryBtn').addEventListener('click', function () {
                 if (!window.confirm('Remove all decided proposals from the history? The audit log keeps its record.')) { return; }

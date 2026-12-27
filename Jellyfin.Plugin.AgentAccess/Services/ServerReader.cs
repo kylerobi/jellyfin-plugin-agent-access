@@ -705,10 +705,17 @@ public class ServerReader
 
         if (p.Equals("/system/mediaencoder/path", StringComparison.OrdinalIgnoreCase)
             || (p.StartsWith("/system/configuration", StringComparison.OrdinalIgnoreCase)
-                && (ChangePolicy.ValuesOf(node, "EncoderAppPath").Any(v => (v?.ToString() ?? string.Empty) != CurrentEncoderPath())
-                    || ChangePolicy.ValuesOf(node, "EncoderAppPathDisplay").Any(v => (v?.ToString() ?? string.Empty) != CurrentEncoderPath()))))
+                && (ChangePolicy.ValuesOf(node, "EncoderAppPath").Any(v => (v?.ToString() ?? string.Empty) != CurrentEncoding("EncoderAppPath"))
+                    || ChangePolicy.ValuesOf(node, "EncoderAppPathDisplay").Any(v => (v?.ToString() ?? string.Empty) != CurrentEncoding("EncoderAppPathDisplay")))))
         {
             return "Changes which ffmpeg program Jellyfin runs. Jellyfin runs it for every transcode, with Jellyfin's rights.";
+        }
+
+        // Jellyfin puts these on ffmpeg's command line without quotes, so anything but a device name could add its own options.
+        if (p.StartsWith("/system/configuration", StringComparison.OrdinalIgnoreCase)
+            && ChangePolicy.ValuesOf(node, "VaapiDevice").Concat(ChangePolicy.ValuesOf(node, "QsvDevice")).Any(v => v is not null && !SettingsRunner.DeviceName().IsMatch(v.ToString())))
+        {
+            return "Adds options to the ffmpeg command Jellyfin runs for every transcode, through the graphics device setting.";
         }
 
         // Read from the parsed JSON (so escapes such as \u0049sAdministrator count), any letter case, anywhere, and any
@@ -756,10 +763,52 @@ public class ServerReader
             : "Changes where password reset links go or who can see them (" + string.Join(", ", changed) + "). A wrong value here could let someone else reset passwords, so check each one.";
     }
 
-    private string CurrentEncoderPath()
+    /// <summary>
+    /// The same question as <see cref="CodeRisk"/> for one setting changed by name. It goes by the setting's name only, never
+    /// by what it is now, so a refusal can't be used to find out the current value.
+    /// </summary>
+    public string? SettingRisk(string area, Guid? pluginId, string setting, bool isText)
+    {
+        var leaf = setting[(setting.LastIndexOf('.') + 1)..];
+        if (pluginId is { } id)
+        {
+            var name = _plugins.Plugins.FirstOrDefault(x => x.Id == id)?.Name ?? string.Empty;
+            return CodePluginName.IsMatch(name) ? $"Changes {name}, which adds scripts, styles or pages to the web client. What it saves runs in every user's browser."
+                : isText && MarkupKey.IsMatch(leaf) ? $"Changes {name}'s {setting}, which can hold CSS, HTML or script that people's browsers load."
+                : null;
+        }
+
+        return (area, leaf) switch
+        {
+            ("branding", _) when leaf != "SplashscreenEnabled" => "Changes the custom CSS or sign-in page text that every user's browser loads.",
+            ("encoding", "EncoderAppPath" or "EncoderAppPathDisplay") => "Changes which ffmpeg program Jellyfin runs. Jellyfin runs it for every transcode, with Jellyfin's rights.",
+            ("livetv", "RecordingPostProcessor" or "RecordingPostProcessorArguments") => "Sets the program Jellyfin runs after every recording. It runs on the server with Jellyfin's rights.",
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// Jellyfin's clean-up tasks delete every old file inside these two folders, subfolders included. Pointing one at a
+    /// folder with media in it would delete the media, so a normal proposal that changes one gets a warning.
+    /// </summary>
+    public string? CleanedFolderRisk(string method, string path, string body)
+    {
+        var p = ChangePolicy.Normalise(ChangePolicy.Split(path).Path);
+        if (method == "DELETE" || !p.StartsWith("/system/configuration", StringComparison.OrdinalIgnoreCase) || ChangePolicy.Parse(body) is not { } node)
+        {
+            return null;
+        }
+
+        bool Changes(string key, string? now) => ChangePolicy.ValuesOf(node, key).Any(v => (v?.ToString() ?? string.Empty) is var x && x.Length > 0 && x != (now ?? string.Empty) && !Redactor.IsMarker(x));
+        return Changes("TranscodingTempPath", CurrentEncoding("TranscodingTempPath")) || Changes("CachePath", _config.Configuration.CachePath)
+            ? "Moves a folder that Jellyfin cleans up by itself. Jellyfin deletes every old file inside it, subfolders included, so it must be an empty folder used for nothing else. Never approve a folder that holds media."
+            : null;
+    }
+
+    private string CurrentEncoding(string setting)
     {
         var enc = _config.GetConfiguration("encoding");
-        return enc?.GetType().GetProperty("EncoderAppPath")?.GetValue(enc) as string ?? string.Empty;
+        return enc?.GetType().GetProperty(setting)?.GetValue(enc) as string ?? string.Empty;
     }
 
     private static readonly System.Text.RegularExpressions.Regex MarkupKey = new(@"(?i)(css|html|script|javascript|js|style|stylesheet|template|footer|header)$");

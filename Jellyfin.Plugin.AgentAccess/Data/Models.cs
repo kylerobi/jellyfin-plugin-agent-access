@@ -123,6 +123,9 @@ public class Proposal
     /// <summary>Set for a title refresh, which has no API calls: the server finds the shows and refreshes them.</summary>
     public TitleRefresh? Refresh { get; set; }
 
+    /// <summary>Set for a settings change, which has no API calls: the server changes the settings, checks them and can undo it.</summary>
+    public SettingsChange? Settings { get; set; }
+
     public IReadOnlyList<ProposalStep> AllSteps() =>
         Steps.Count > 0 ? Steps : new[] { new ProposalStep { Description = Description, Method = Method, Path = Path, Body = Body, Warning = Warning, ResultStatus = ResultStatus, Result = Result } };
 
@@ -250,6 +253,53 @@ public class TitleRefresh
     public int DescriptionsPutBack { get; set; }
 
     public Dictionary<string, int> SiteErrors { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+/// <summary>Settings to change by name. The agent wrote these values; the current ones are never kept here.</summary>
+public class SettingsChange
+{
+    public List<SettingItem> Items { get; set; } = new();
+
+    /// <summary>What was checked after the change. The agent gets these.</summary>
+    public List<CheckLine> Checks { get; set; } = new();
+
+    /// <summary>What went wrong, in detail. Only the administrator sees this.</summary>
+    public string? AdminDetail { get; set; }
+
+    public bool RestartNeeded { get; set; }
+
+    /// <summary>The Undo button works until then. Null when there is nothing to undo.</summary>
+    public DateTime? UndoUntilUtc { get; set; }
+
+    public DateTime? UndoneUtc { get; set; }
+
+    public string? UndoneBy { get; set; }
+}
+
+public class SettingItem
+{
+    /// <summary>server, a section such as encoding, library or plugin.</summary>
+    public string Area { get; set; } = string.Empty;
+
+    /// <summary>The library's or plugin's name.</summary>
+    public string? Target { get; set; }
+
+    public Guid? TargetId { get; set; }
+
+    public string Setting { get; set; } = string.Empty;
+
+    /// <summary>The new value, as JSON.</summary>
+    public string Value { get; set; } = "null";
+
+    public string? Warning { get; set; }
+}
+
+public class CheckLine
+{
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>Null when it couldn't be checked.</summary>
+    public bool? Passed { get; set; }
 }
 
 public class ProposalStep
