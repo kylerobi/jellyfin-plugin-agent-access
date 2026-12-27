@@ -320,6 +320,11 @@ public static partial class ChangePolicy
             return "Changes one library's settings. Its folders and media stay as they are.";
         }
 
+        if (Regex.IsMatch(normal, @"(?i)^/Items/[^/]+/Refresh$"))
+        {
+            return RefreshWarning(Split(path).Query);
+        }
+
         if (normal.StartsWith("/users", StringComparison.OrdinalIgnoreCase))
         {
             return "Changes a user account or its permissions. Check it doesn't make anyone an administrator or give access you don't expect.";
@@ -410,6 +415,28 @@ public static partial class ChangePolicy
         var p = Normalise(Split(path).Path);
         return PersonalDataPlugins.Any(x => p.StartsWith(x.ApiPrefix, StringComparison.OrdinalIgnoreCase) || MentionsGuid(path, x.Id));
     }
+
+    /// <summary>What a metadata refresh would throw away, or null when it only fills in what is missing.</summary>
+    private static string? RefreshWarning(string query)
+    {
+        var asked = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(query);
+        // Any value but a plain "false" counts, so an odd spelling can't hide it.
+        bool On(string key) => asked.TryGetValue(key, out var v) && v.Any(x => !string.Equals(x?.Trim(), "false", StringComparison.OrdinalIgnoreCase));
+        var parts = new List<string>();
+        if (On("replaceAllMetadata"))
+        {
+            parts.Add(ReplacesMetadata);
+        }
+
+        if (On("replaceAllImages"))
+        {
+            parts.Add("Replaces all images: posters and backgrounds you chose yourself are lost.");
+        }
+
+        return parts.Count == 0 ? null : string.Join(" ", parts) + " This can't be undone.";
+    }
+
+    public const string ReplacesMetadata = "Replaces all metadata: tags, titles and other details you edited by hand are removed unless the metadata sites supply them. If those sites are down, descriptions can be lost. Locked items are skipped.";
 
     public static (string Path, string Query) Split(string path)
     {

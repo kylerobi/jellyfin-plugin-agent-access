@@ -28,6 +28,13 @@ public class AccessStore
         Directory.CreateDirectory(DataFolder);
         _path = Path.Combine(DataFolder, "access.json");
         _state = Load();
+        // A title refresh runs inside Jellyfin, so one that was still running ended with the last shutdown.
+        foreach (var p in _state.Proposals.Where(p => p.Refresh is not null && p.Status == ProposalStatus.Running))
+        {
+            p.Status = ProposalStatus.Failed;
+            p.FinishedUtc = DateTime.UtcNow;
+            p.Result = "Stopped: Jellyfin was restarted. " + Services.TitleRefresher.Summary(p.Refresh!);
+        }
     }
 
     public string DataFolder { get; }

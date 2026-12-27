@@ -243,6 +243,7 @@ The **Audit log** records every request, refusal, proposal and decision, with th
 | Longest a token can last | 30 days | Upper limit for any token, including when you extend one. |
 | Requests per minute per token | 60 | Rate limit. A token can have its own lower limit. |
 | Proposals expire after | 72 hours | Undecided proposals and requests expire after this. |
+| Most steps in one proposal | 20 | From 1 to 100. Also counts for tests. Only an administrator can change it. |
 | Most waiting proposals per token | 20 | Above this, new proposals are refused. |
 | Keep the audit log for | 30 days | |
 | Warn people before a restart | 30 seconds | On-screen warning to everyone signed in before an approved restart. 0 restarts at once. |
@@ -357,7 +358,7 @@ A log line read without the `paths` scope:
 ## How an agent proposes changes
 
 A proposal is one Jellyfin API call (POST, PUT, DELETE or PATCH, with a path relative to the server root), or `steps`
-with up to 10 calls. Four fields are required, because they are what you read before approving:
+with several calls. Four fields are required, because they are what you read before approving:
 
 | Field | Required | What it is for |
 | --- | --- | --- |
@@ -366,7 +367,8 @@ with up to 10 calls. Four fields are required, because they are what you read be
 | `reason` | yes | Why it's needed. |
 | `sensitiveInfo` | yes | A list of sensitive information it needs or touches (user accounts, hidden settings, paths, logs, personal data), or `[]` for none. |
 | `method`, `path`, `body` | one call | The Jellyfin API call. |
-| `steps` | several calls | `[{ "description", "method", "path", "body" }, …]`, at most 10, run in order, stopping at the first failure. |
+| `steps` | several calls | `[{ "description", "method", "path", "body" }, …]`, run in order, stopping at the first failure. At most 20, or what the administrator set under **Settings → Most steps in one proposal** (up to 100). |
+| `refreshTitles` | instead of a call | See [Refreshing shows with untranslated titles](#refreshing-shows-with-untranslated-titles). |
 | `threadId` | no | Files the proposal under a thread. |
 
 To change settings, read the whole object from `Config`, change what's needed, and send the whole object back,
@@ -760,6 +762,28 @@ On approval the administrator's browser reads the library as it is, changes only
 back, so the folders and every other option stay the same and the agent never sees the paths. `PathInfos` and unknown
 options are refused, and nothing is sent when the library or its folders can't be read. Turning a library off
 (`Enabled: false`) counts as a destructive change.
+
+### Refreshing shows with untranslated titles
+
+After a library's metadata language changes, shows keep their old titles until their metadata is replaced. An agent can
+ask for that without seeing a single title or id:
+
+```json
+{
+  "title": "...", "description": "...", "reason": "...", "sensitiveInfo": [],
+  "refreshTitles": { "library": "Anime", "stopAt": "2026-01-31T01:30:00-05:00", "batchSize": 5, "pauseSeconds": 30 }
+}
+```
+
+- The server finds the shows whose title, or a season's or episode's, has Japanese, Chinese or Korean characters. You see
+  the list on the card and can untick shows. The agent gets counts only (`Refresh` in `GET /Proposals/{id}`).
+- It runs on the server, a few shows at a time, so you can close the page. The Waiting tab shows progress and a Stop button.
+- All metadata of those shows is replaced: tags and hand edits that the metadata sites don't supply are removed. Images are
+  kept, locked shows are skipped, and descriptions that come back empty are put back.
+- It ends at `stopAt` (a time zone is required), when a metadata site answers with an error, when AniDB refuses the server,
+  when access is paused or the token is revoked, or when Jellyfin restarts. To only count errors from one site, name it in
+  `ignoreErrorsFrom`, for example `["The Open Movie Database"]`.
+- Titles without a translation get whatever the metadata site offers, often the title in Latin letters.
 
 ### Tests: checking something without seeing the answer
 

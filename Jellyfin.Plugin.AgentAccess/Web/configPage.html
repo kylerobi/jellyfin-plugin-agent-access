@@ -40,6 +40,8 @@
                 #AgentAccessPage .aa-cautionbox { margin: .6em 0; padding: .5em .8em; border-radius: var(--aa-round); background: rgba(224,160,48,.12); border: 1px solid var(--aa-warn); }
                 #AgentAccessPage .aa-okbox { margin: .6em 0; padding: .5em .8em; border-radius: var(--aa-round); background: rgba(60,170,110,.12); border: 1px solid rgba(60,170,110,.6); }
                 #AgentAccessPage progress.aa-runbar { display: block; width: 100%; height: .6em; margin: .6em 0 .2em; accent-color: var(--theme-primary-color, #00a4dc); }
+                #AgentAccessPage .aa-showlist { max-height: 22em; overflow: auto; margin: .5em 0; }
+                #AgentAccessPage .aa-showlist label { display: block; padding: .2em 0; overflow-wrap: anywhere; }
                 #AgentAccessPage .aa-call { font-family: monospace; padding: .4em .7em; border-radius: var(--aa-round); background: rgba(0,0,0,.35); overflow-wrap: anywhere; }
                 #AgentAccessPage .aa-call b { color: var(--aa-accent); margin-right: .5em; }
                 #AgentAccessPage pre.aa-json { max-height: 22em; overflow: auto; margin: .5em 0; padding: .6em .8em; border-radius: var(--aa-round); background: rgba(0,0,0,.35); font-size: .85em; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -103,6 +105,7 @@
             <!-- ============ Waiting ============ -->
             <div class="aa-tab aa-on" data-tab="waiting">
                 <p class="aa-meta" style="margin-top:0">Changes and read permissions that a token has asked for. Nothing happens until you approve it. An approved change runs from this page with your own sign-in.</p>
+                <div id="RunningList"></div>
                 <div id="PendingList"></div>
                 <div class="aa-msg" id="WaitingMsg"></div>
             </div>
@@ -186,6 +189,7 @@
                         <div class="aa-field"><label for="SetRpm">Requests per minute per token</label><input type="number" id="SetRpm" min="1" data-key="RequestsPerMinute" /></div>
                         <div class="aa-field"><label for="SetExpiry">Proposals expire after (hours)</label><input type="number" id="SetExpiry" min="1" data-key="ProposalExpiryHours" /></div>
                         <div class="aa-field"><label for="SetMaxPending">Most waiting proposals per token</label><input type="number" id="SetMaxPending" min="1" data-key="MaxPendingPerToken" /></div>
+                        <div class="aa-field"><label for="SetMaxSteps">Most steps in one proposal</label><input type="number" id="SetMaxSteps" min="1" max="100" data-key="MaxStepsPerProposal" /><div class="fieldDescription">Also counts for tests. Up to 100. You approve all steps at once, so more steps means more to read.</div></div>
                         <div class="aa-field"><label for="SetAudit">Keep the audit log for (days)</label><input type="number" id="SetAudit" min="1" data-key="AuditRetentionDays" /></div>
                         <div class="aa-field"><label for="SetRestartWarn">Warn people before a restart (seconds)</label><input type="number" id="SetRestartWarn" min="0" max="300" data-key="RestartWarningSeconds" /><div class="fieldDescription">When you approve a restart, everyone signed in gets an on-screen message this long before it happens. 0 restarts at once.</div></div>
                         <div class="aa-field"><label for="SetLockout">Wrong tokens before an address is locked out</label><input type="number" id="SetLockout" min="1" data-key="FailedAttemptsBeforeLockout" /><div class="fieldDescription">Counted over 10 minutes; the lockout lasts 15 minutes.</div></div>
@@ -272,6 +276,7 @@
                     state.maxDays = pick(o, 'MaxTokenDays') || 30;
                     state.proposals = r[1] || [];
                     renderStatus();
+                    renderRunning();
                     renderPending();
                     renderThreads();
                     renderHistory();
@@ -458,6 +463,81 @@
                 return '<table class="aa-diff"><thead><tr><th>Setting</th><th>Now</th><th>After</th></tr></thead><tbody>' + rows.join('') + '</tbody></table>' + note;
             }
 
+            // ---------------- Title refresh ----------------
+            function isRunningRefresh(p) { return !!pick(p, 'Refresh') && pick(p, 'Status') === 'Running'; }
+
+            function refreshDetails(r) {
+                var ignore = pick(r, 'IgnoreErrorsFrom') || [];
+                return '<div class="aa-step"><div>Library: <b>' + esc(pick(r, 'Library')) + '</b></div>' +
+                    '<div>Refreshes ' + esc(pick(r, 'BatchSize')) + ' shows at a time, then waits ' + esc(pick(r, 'PauseSeconds')) + ' seconds.</div>' +
+                    '<div>Stops at <b>' + esc(when(pick(r, 'StopAtUtc'))) + '</b> (your time), or when a metadata site answers with an error' +
+                    (ignore.length ? ', except ' + ignore.map(esc).join(', ') : '') + '.</div></div>';
+            }
+
+            // The shows are listed for the administrator only; the agent never gets them.
+            function loadShows(id, card) {
+                var box = card.querySelector('.aa-shows');
+                var approve = card.querySelector('.aa-approve');
+                approve.disabled = true;
+                api('GET', 'Proposals/' + id + '/Shows').then(function (list) {
+                    var open = list.filter(function (s) { return !pick(s, 'Locked'); });
+                    var locked = list.length - open.length;
+                    if (!open.length) { box.innerHTML = '<div class="aa-meta">No shows match' + (locked ? ', apart from ' + locked + ' locked' : '') + '.</div>'; return; }
+                    box.innerHTML = '<div class="aa-sec-h">Shows it will refresh (only you see this list)</div><div class="aa-meta">Untick any you don\'t want changed.' + (locked ? ' Locked shows are skipped (' + locked + ').' : '') + '</div>' +
+                        '<div class="aa-showlist">' + open.map(function (s) {
+                            return '<label><input type="checkbox" checked value="' + esc(pick(s, 'Id')) + '" /> ' + esc(showHidden(pick(s, 'Name'))) + ' <span class="aa-meta">' + esc(pick(s, 'Episodes')) + ' episodes</span></label>';
+                        }).join('') + '</div>';
+                    var count = function () {
+                        var n = tickedShows(card).length;
+                        approve.querySelector('span').textContent = 'Approve and refresh ' + n + (n === 1 ? ' show' : ' shows');
+                        approve.disabled = !n;
+                    };
+                    box.addEventListener('change', count);
+                    count();
+                }, function (e) { box.innerHTML = '<div class="aa-warnbox">The list of shows couldn\'t be loaded, so this can\'t be approved yet. ' + esc(e.message) + '</div>'; });
+            }
+
+            function tickedShows(card) {
+                return Array.prototype.slice.call(card.querySelectorAll('.aa-showlist input:checked')).map(function (x) { return x.value; });
+            }
+
+            function refreshCounts(r) {
+                var errors = pick(r, 'SiteErrors') || {};
+                return pick(r, 'Refreshed') + ' of ' + pick(r, 'Chosen') + ' shows refreshed. Titles not changed: ' + pick(r, 'SeriesStillEastAsian') + ' shows, ' + pick(r, 'EpisodesStillEastAsian') +
+                    ' episodes. Descriptions put back: ' + pick(r, 'DescriptionsPutBack') + '.' + Object.keys(errors).map(function (k) { return ' ' + k + ' errors: ' + errors[k] + '.'; }).join('');
+            }
+
+            var runningTimer = null;
+            function renderRunning() {
+                clearTimeout(runningTimer);
+                var box = $('RunningList');
+                var list = state.proposals.filter(isRunningRefresh);
+                box.innerHTML = list.map(function (p) {
+                    var r = pick(p, 'Refresh');
+                    return '<div class="aa-card"><h3>' + esc(pick(p, 'Title')) + '</h3><div class="aa-meta">Running on the server. You can close this page. Stops at ' + esc(when(pick(r, 'StopAtUtc'))) + '.</div>' +
+                        '<progress class="aa-runbar" max="' + esc(Math.max(1, pick(r, 'Chosen'))) + '" value="' + esc(pick(r, 'Refreshed')) + '"></progress><div class="aa-meta">' + esc(refreshCounts(r)) + '</div>' +
+                        '<div class="aa-btns"><button is="emby-button" type="button" class="raised emby-button aa-stoprun" data-id="' + esc(pick(p, 'Id')) + '"><span>Stop</span></button></div><div class="aa-msg"></div></div>';
+                }).join('');
+                Array.prototype.slice.call(box.querySelectorAll('.aa-stoprun')).forEach(function (b) {
+                    b.addEventListener('click', function () {
+                        b.disabled = true;
+                        var msg = b.closest('.aa-card').querySelector('.aa-msg');
+                        api('POST', 'Proposals/' + b.getAttribute('data-id') + '/Stop').then(function () { msg.textContent = 'Stopping…'; }, function (e) { msg.textContent = e.message; });
+                    });
+                });
+                if (list.length) { runningTimer = setTimeout(pollRunning, 5000); }
+            }
+
+            // Only this card is redrawn while it runs, so ticks and notes on other cards stay as they are.
+            function pollRunning() {
+                if (!page.isConnected || page.classList.contains('hide')) { return; }
+                api('GET', 'Proposals').then(function (list) {
+                    state.proposals = list || [];
+                    renderRunning();
+                    renderHistory();
+                }, function () { runningTimer = setTimeout(pollRunning, 15000); });
+            }
+
             // ---------------- Waiting ----------------
             function renderPending() {
                 var list = state.proposals.filter(function (p) { return pick(p, 'Status') === 'Pending'; });
@@ -500,7 +580,11 @@
                         html += '<div class="aa-sensbox"><div class="aa-sec-h">What the agent gets back</div><ul>' + (pick(p, 'Receives') || []).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') +
                             '</ul><div class="aa-meta">Only the checks below and the values listed under them (with hidden values still hidden). You see exactly what was sent in History after the run.</div></div>';
                     }
-                    var steps = stepsOf(p);
+                    var refresh = pick(p, 'Refresh');
+                    if (refresh) {
+                        html += refreshDetails(refresh) + '<div class="aa-warnbox">' + esc(pick(p, 'Warning')) + '</div><div class="aa-shows"><div class="aa-meta">Finding the shows…</div></div>';
+                    }
+                    var steps = refresh ? [] : stepsOf(p);
                     steps.forEach(function (st, i) {
                         html += '<div class="aa-step">' +
                             (steps.length > 1 ? '<div class="aa-sec-h">Step ' + (i + 1) + ' of ' + steps.length + '</div><div class="aa-reason">' + esc(pick(st, 'Description')) + '</div>' : '') +
@@ -522,7 +606,9 @@
                 card.innerHTML = html;
                 var msg = card.querySelector('.aa-msg');
 
-                if (!isScope) {
+                if (pick(p, 'Refresh')) {
+                    loadShows(id, card);
+                } else if (!isScope) {
                     if (!pick(p, 'IsTest')) { stepsOf(p).forEach(function (st, i) { previewStep(st, card.querySelector('.aa-preview[data-step="' + i + '"]')); }); }
                     var watching = card.querySelector('.aa-watching');
                     if (watching) {
@@ -538,7 +624,9 @@
                     var note = card.querySelector('.aa-note').value;
                     all('.aa-approve, .aa-reject').forEach(function (b) { b.disabled = true; });
                     msg.textContent = isScope ? 'Allowing…' : 'Running…'; msg.className = 'aa-msg';
-                    var done = isScope
+                    var done = pick(p, 'Refresh')
+                        ? api('POST', 'Proposals/' + id + '/Approve', { Note: note, Shows: tickedShows(card) }).then(function () { return 'Started. It runs on the server, so you can close this page.'; })
+                        : isScope
                         ? api('POST', 'Proposals/' + id + '/Approve', { Hours: card.querySelector('.aa-hours') ? parseInt(card.querySelector('.aa-hours').value, 10) : 0, Note: note })
                         : run(id, note, function (t) { msg.textContent = t; msg.className = 'aa-msg'; }, pick(p, 'IsTest') ? function (i, n) { showBar(card, i, n); } : null);
                     done.then(function (text) {
@@ -841,13 +929,13 @@
 
             // ---------------- History ----------------
             function renderHistory() {
-                var list = state.proposals.filter(function (p) { return pick(p, 'Status') !== 'Pending'; });
+                var list = state.proposals.filter(function (p) { return pick(p, 'Status') !== 'Pending' && !isRunningRefresh(p); });
                 var box = $('HistoryList');
                 if (!list.length) { box.innerHTML = '<div class="aa-empty">No decided proposals yet.</div>'; return; }
                 box.innerHTML = list.map(function (p) {
                     var st = pick(p, 'Status');
                     var isScope = pick(p, 'Kind') === 'Scope';
-                    var detail = isScope ? '' : stepsOf(p).map(function (st, i, arr) {
+                    var detail = isScope ? '' : (pick(p, 'Refresh') ? [] : stepsOf(p)).map(function (st, i, arr) {
                         var rs = pick(st, 'ResultStatus');
                         return '<div class="aa-call"><b>' + esc(pick(st, 'Method')) + '</b>' + esc(pick(st, 'Path')) +
                             (arr.length > 1 ? ' <span class="aa-meta">· step ' + (i + 1) + (rs != null ? ', answer ' + esc(rs) : ', not run') + '</span>' : '') + '</div>';

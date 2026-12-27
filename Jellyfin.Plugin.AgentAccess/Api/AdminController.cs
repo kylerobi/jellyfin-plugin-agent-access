@@ -17,9 +17,11 @@ public class AdminController : ControllerBase
     private readonly AuditLog _audit;
     private readonly Redactor _redact;
     private readonly ServerReader _reader;
+    private readonly TitleRefresher _refresher;
 
-    public AdminController(AccessStore store, AuditLog audit, Redactor redact, ServerReader reader)
+    public AdminController(AccessStore store, AuditLog audit, Redactor redact, ServerReader reader, TitleRefresher refresher)
     {
+        _refresher = refresher;
         _reader = reader;
         _store = store;
         _audit = audit;
@@ -315,6 +317,11 @@ public class AdminController : ControllerBase
             return Ok(done);
         }
 
+        if (p.Refresh is not null)
+        {
+            return StartRefresh(p, token, body);
+        }
+
         var running = _store.Transition(id, ProposalStatus.Pending, x =>
         {
             x.Status = ProposalStatus.Running;
@@ -370,6 +377,69 @@ public class AdminController : ControllerBase
         return Ok(running);
     }
 
+    /// <summary>The shows a title refresh would change, for the administrator to look through. The agent never gets these.</summary>
+    [HttpGet("Proposals/{id}/Shows")]
+    public IActionResult RefreshShows([FromRoute] Guid id)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return _store.Proposal(id)?.Refresh is { } r ? Ok(_refresher.Matches(r.LibraryId)) : NotFound(new { error = "No such title refresh." });
+    }
+
+    /// <summary>Ends a running title refresh. The show it is working on is stopped too.</summary>
+    [HttpPost("Proposals/{id}/Stop")]
+    public IActionResult StopRefresh([FromRoute] Guid id)
+    {
+        if (!_refresher.Stop(id))
+        {
+            return Conflict(new { error = "This title refresh isn't running." });
+        }
+
+        _audit.Add(Actor, _store.Proposal(id)?.TokenId, "stop-refresh", "Title refresh stopped", "info", From);
+        return NoContent();
+    }
+
+    private IActionResult StartRefresh(Proposal p, AgentToken token, ApproveBody? body)
+    {
+        if (p.Refresh!.StopAtUtc <= DateTime.UtcNow)
+        {
+            return Conflict(new { error = "Its stop time has passed. Reject it and ask for a new one." });
+        }
+
+        // The administrator approves the shows that were on the card, not whatever matches later.
+        if (body?.Shows is not { Count: > 0 } shows)
+        {
+            return BadRequest(new { error = "Tick at least one show." });
+        }
+
+        var running = _store.Transition(p.Id, ProposalStatus.Pending, x =>
+        {
+            x.Status = ProposalStatus.Running;
+            x.DecidedUtc = DateTime.UtcNow;
+            x.DecidedBy = AdminName;
+            x.Note = string.IsNullOrWhiteSpace(body.Note) ? null : body.Note.Trim();
+            x.Refresh!.Chosen = shows.Count;
+        });
+        if (running is null)
+        {
+            return Conflict(new { error = "This proposal was already decided." });
+        }
+
+        if (_refresher.Start(p.Id, shows) is { } busy)
+        {
+            // Nothing ran, so it can be approved again once the other one is done.
+            _store.Transition(p.Id, ProposalStatus.Running, x =>
+            {
+                x.Status = ProposalStatus.Pending;
+                x.DecidedUtc = null;
+                x.DecidedBy = null;
+            });
+            return Conflict(new { error = busy });
+        }
+
+        _audit.Add(Actor, token.Id, "approve", $"title refresh, {shows.Count} show(s) in {p.Refresh.Library}: {p.Title}", "info", From);
+        return Ok(running);
+    }
+
     [HttpPost("Proposals/{id}/Reject")]
     public IActionResult RejectProposal([FromRoute] Guid id, [FromBody] RejectBody? body)
     {
@@ -388,6 +458,11 @@ public class AdminController : ControllerBase
     public IActionResult Result([FromRoute] Guid id, [FromBody] ResultBody body)
     {
         var prop = _store.Proposal(id);
+        if (prop?.Refresh is not null)
+        {
+            return Conflict(new { error = "A title refresh reports its own result." });
+        }
+
         var token = prop is null ? null : _store.Token(prop.TokenId);
         // The assistant can read this result, so it is redacted as if read with no extra scopes.
         var bare = new AgentToken { Id = token?.Id ?? Guid.Empty };
@@ -667,6 +742,9 @@ public class AdminController : ControllerBase
         public int? Hours { get; set; }
 
         public string? Note { get; set; }
+
+        /// <summary>Title refreshes only: the shows the administrator left ticked.</summary>
+        public List<Guid>? Shows { get; set; }
     }
 
     public class RejectBody

@@ -120,6 +120,9 @@ public class Proposal
     /// <summary>For a test: in plain words, what will be sent back to the agent.</summary>
     public List<string> Receives { get; set; } = new();
 
+    /// <summary>Set for a title refresh, which has no API calls: the server finds the shows and refreshes them.</summary>
+    public TitleRefresh? Refresh { get; set; }
+
     public IReadOnlyList<ProposalStep> AllSteps() =>
         Steps.Count > 0 ? Steps : new[] { new ProposalStep { Description = Description, Method = Method, Path = Path, Body = Body, Warning = Warning, ResultStatus = ResultStatus, Result = Result } };
 
@@ -207,6 +210,46 @@ public class ThreadUpdate
     public string From { get; set; } = string.Empty;
 
     public string Text { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// A refresh of the shows in one library whose titles are in Japanese, Chinese or Korean characters. The agent reads all of
+/// this, so it holds counts only: no titles, item ids or paths.
+/// </summary>
+public class TitleRefresh
+{
+    public Guid LibraryId { get; set; }
+
+    public string Library { get; set; } = string.Empty;
+
+    /// <summary>No show is started after this, and one that is still being refreshed is stopped.</summary>
+    public DateTime StopAtUtc { get; set; }
+
+    public int BatchSize { get; set; }
+
+    public int PauseSeconds { get; set; }
+
+    /// <summary>Metadata sites whose errors are only counted. An error from any other site ends the run.</summary>
+    public List<string> IgnoreErrorsFrom { get; set; } = new();
+
+    // ---- Counts, filled in while it runs ----
+    public int Matched { get; set; }
+
+    public int Locked { get; set; }
+
+    public int Chosen { get; set; }
+
+    public int Refreshed { get; set; }
+
+    public int SeriesStillEastAsian { get; set; }
+
+    public int EpisodesStillEastAsian { get; set; }
+
+    public int EpisodesWithoutDescription { get; set; }
+
+    public int DescriptionsPutBack { get; set; }
+
+    public Dictionary<string, int> SiteErrors { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public class ProposalStep

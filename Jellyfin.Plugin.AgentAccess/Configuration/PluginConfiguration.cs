@@ -8,6 +8,11 @@ namespace Jellyfin.Plugin.AgentAccess.Configuration;
 /// </summary>
 public class PluginConfiguration : BasePluginConfiguration
 {
+    public const int DefaultMaxSteps = 20;
+
+    /// <summary>Upper end for <see cref="MaxStepsPerProposal"/>, whatever is saved.</summary>
+    public const int HighestMaxSteps = 100;
+
     /// <summary>Kill switch: while on, every token is refused and no proposal can be approved.</summary>
     public bool Paused { get; set; }
 
@@ -28,6 +33,9 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Most proposals one token may have waiting at once.</summary>
     public int MaxPendingPerToken { get; set; } = 20;
+
+    /// <summary>Most steps in one proposal or test. Only an administrator can change it, on the Settings tab.</summary>
+    public int MaxStepsPerProposal { get; set; } = DefaultMaxSteps;
 
     /// <summary>Audit log entries older than this are deleted.</summary>
     public int AuditRetentionDays { get; set; } = 30;
@@ -62,4 +70,6 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Extra API paths that can never be proposed, one per line (prefix match, case-insensitive). Built-in blocks always apply.</summary>
     public string ExtraBlockedPaths { get; set; } = string.Empty;
+
+    public int StepLimit() => Math.Clamp(MaxStepsPerProposal, 1, HighestMaxSteps);
 }

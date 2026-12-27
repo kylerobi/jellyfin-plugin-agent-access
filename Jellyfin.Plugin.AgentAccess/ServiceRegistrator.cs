@@ -17,6 +17,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<Redactor>();
         serviceCollection.AddSingleton<ServerReader>();
         serviceCollection.AddSingleton<AgentAuthFilter>();
+        serviceCollection.AddSingleton<TitleRefresher>();
         serviceCollection.AddSingleton<WebHooks>();
         serviceCollection.AddTransient<IStartupFilter, WebHooksStartupFilter>();
     }

@@ -26,9 +26,11 @@ public class AgentApiController : ControllerBase
     private readonly ServerReader _reader;
     private readonly AccessStore _store;
     private readonly AuditLog _audit;
+    private readonly TitleRefresher _refresher;
 
-    public AgentApiController(ServerReader reader, AccessStore store, AuditLog audit)
+    public AgentApiController(ServerReader reader, AccessStore store, AuditLog audit, TitleRefresher refresher)
     {
+        _refresher = refresher;
         _reader = reader;
         _store = store;
         _audit = audit;
@@ -101,11 +103,12 @@ public class AgentApiController : ControllerBase
         Propose = new[]
         {
             "POST /AgentAccess/Api/Proposals  { \"title\": \"...\", \"description\": \"what this runs\", \"reason\": \"why\", \"sensitiveInfo\": [\"...\"] or [], \"method\": \"POST\", \"path\": \"/ScheduledTasks/Running/{taskId}\", \"body\": { ... } }",
-            "Several calls in one proposal: replace method/path/body with \"steps\": [ { \"description\": \"...\", \"method\": \"POST\", \"path\": \"...\", \"body\": { ... } }, ... ] (at most 10). They run in order and stop at the first failure.",
+            "Several calls in one proposal: replace method/path/body with \"steps\": [ { \"description\": \"...\", \"method\": \"POST\", \"path\": \"...\", \"body\": { ... } }, ... ] (at most " + Plugin.Instance!.Configuration.StepLimit() + "; the administrator sets this). They run in order and stop at the first failure.",
             "POST /AgentAccess/Api/ScopeRequests  { \"scope\": \"logs\", \"reason\": \"...\", \"hours\": 1 }",
             "POST /AgentAccess/Api/ScopeRequests  { \"pluginId\": \"<id or name>\", \"reason\": \"...\" }  — asks the administrator to tick one plugin as readable (applies to every token with the config scope; takes effect at once, no restart or new token).",
             "To test something without exposing the answers: POST /AgentAccess/Api/Proposals { \"test\": true, \"title\", \"description\", \"reason\", \"sensitiveInfo\": [...], \"receives\": [\"what you will get back, in plain words\"], \"steps\": [ { \"description\": \"...\", \"method\": \"GET\", \"path\": \"/Plugins\", \"checks\": [ { \"path\": \"length\", \"op\": \"min\", \"value\": \"1\" } ], \"returns\": [ \"[0].Version\" ] } ] }. GET steps only. Checks: exists, missing, equals, notEquals, min, max, contains, notContains on a path into the JSON answer (Items[0].Name, Plugins.length; empty path = HTTP status). Steps run even if an earlier one answers with an error. Hidden values can't be checked, only whether they exist. You get only PASS/FAIL/NOT CHECKED lines and the returned values (redacted), read with GET /Proposals/{id}.",
             "To change a library's options (such as its metadata language), propose POST /Library/VirtualFolders/LibraryOptions with body { \"Id\": \"<ItemId from GET /Libraries>\", \"LibraryOptions\": { \"PreferredMetadataLanguage\": \"en\" } }. Send only the options to change: everything else, folder paths included, is kept as it is when the administrator approves. PathInfos is refused.",
+            "To fix shows whose titles are in Japanese, Chinese or Korean characters (after changing the library's metadata language): POST /AgentAccess/Api/Proposals { \"title\", \"description\", \"reason\", \"sensitiveInfo\": [], \"refreshTitles\": { \"library\": \"<name or ItemId>\", \"stopAt\": \"2026-01-31T01:30:00-05:00\", \"batchSize\": 5, \"pauseSeconds\": 30, \"ignoreErrorsFrom\": [] } }. The server finds the shows and the administrator sees them; you never get titles or ids. It replaces all metadata, a few shows at a time, puts back descriptions that come back empty, and stops at stopAt (with a time zone, required) or when a metadata site answers with an error, unless that site's name (such as The Open Movie Database) is in ignoreErrorsFrom. Counts are in Refresh in GET /Proposals/{id}, also while it runs.",
             "GET /AgentAccess/Api/Proposals, GET /AgentAccess/Api/Proposals/{id}, DELETE /AgentAccess/Api/Proposals/{id} (cancel while pending)",
             "Threads group one piece of work: POST /AgentAccess/Api/Threads { \"title\": \"...\", \"goal\": \"...\" }; then pass \"threadId\" in proposals and scope requests; POST /Threads/{id}/Updates { \"text\": \"...\" } to keep the administrator informed (their replies show in GET /Threads/{id}); POST /Threads/{id}/Close { \"text\": \"summary\" } when done. A scope granted for a thread ends when the thread closes.",
         },
@@ -318,12 +321,18 @@ public class AgentApiController : ControllerBase
             return BadRequest(AgentError.Make("invalid_request", "List the sensitive information this needs or touches in sensitiveInfo (user accounts, hidden settings, file paths, logs, personal data...), or send [] if there is none. The administrator sees it on the card."));
         }
 
+        if (body.RefreshTitles is not null)
+        {
+            return ProposeRefresh(t, config, from, body, thread);
+        }
+
         var asked = body.Steps is { Count: > 0 }
             ? body.Steps
             : new List<StepBody> { new() { Description = body.Description, Method = body.Method, Path = body.Path, Body = body.Body } };
-        if (asked.Count > 10)
+        var limit = config.StepLimit();
+        if (asked.Count > limit)
         {
-            return BadRequest(AgentError.Make("invalid_request", "At most 10 steps in one proposal."));
+            return BadRequest(AgentError.Make("invalid_request", $"At most {limit} steps in one proposal.", AgentError.SettingsPage + " → Settings → Most steps in one proposal", new { steps = asked.Count }));
         }
 
         if (body.Test == true)
@@ -587,6 +596,78 @@ public class AgentApiController : ControllerBase
         };
         _store.AddProposal(p);
         _audit.Add(t.Name, t.Id, "propose", $"test, GET {string.Join(", GET ", steps.Select(x => ChangePolicy.Split(x.Path).Path))}: {p.Title}", "info", from);
+        return Ok(ForAgent(p));
+    }
+
+    /// <summary>
+    /// A title refresh: the agent names a library, the server finds the shows. Nothing about them is in the answer, not even
+    /// how many there are until the administrator approves.
+    /// </summary>
+    private IActionResult ProposeRefresh(AgentToken t, PluginConfiguration config, string? from, ProposalBody body, AgentThread? thread)
+    {
+        IActionResult Bad(string error, object? received = null) => BadRequest(AgentError.Make("invalid_request", error, received: received));
+
+        if (body.Test == true || body.Steps is { Count: > 0 } || !string.IsNullOrWhiteSpace(body.Method) || !string.IsNullOrWhiteSpace(body.Path) || body.Receives is { Count: > 0 })
+        {
+            return Bad("refreshTitles is a proposal of its own: leave out test, steps, method, path and receives.");
+        }
+
+        var r = body.RefreshTitles!;
+        if (_refresher.FindLibrary(r.Library ?? string.Empty) is not { } library)
+        {
+            return Bad("No library has that name or id. GET /AgentAccess/Api/Libraries lists them.", new { library = Clip(r.Library, 100) });
+        }
+
+        // A time without a zone could be hours off, so it isn't guessed.
+        if (!System.Text.RegularExpressions.Regex.IsMatch(r.StopAt ?? string.Empty, @"^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+\-]\d\d:\d\d)$")
+            || !DateTimeOffset.TryParse(r.StopAt, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var stopAt)
+            || stopAt <= DateTimeOffset.UtcNow || stopAt > DateTimeOffset.UtcNow.AddDays(7))
+        {
+            return Bad("Give stopAt: a time within the next 7 days, with its time zone, such as 2026-01-31T01:30:00-05:00.", new { stopAt = Clip(r.StopAt, 60) });
+        }
+
+        if (r.BatchSize is < 1 or > TitleRefresher.MaxBatch || r.PauseSeconds is < 0 or > TitleRefresher.MaxPauseSeconds)
+        {
+            return Bad($"batchSize must be 1 to {TitleRefresher.MaxBatch} and pauseSeconds 0 to {TitleRefresher.MaxPauseSeconds}.");
+        }
+
+        if (_store.PendingCount(t.Id) >= Math.Max(1, config.MaxPendingPerToken))
+        {
+            return StatusCode(429, AgentError.Make("too_many", "Too many proposals are waiting. Wait for the administrator, or cancel some."));
+        }
+
+        var ignore = (r.IgnoreErrorsFrom ?? new List<string>()).Select(x => Clip(x, 60)).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Take(10).ToList();
+        var noticed = new List<string> { "The agent gets counts only: no titles, ids or paths." };
+        if (new[] { body.Title, body.Description, body.Reason }.Concat(body.SensitiveInfo!).Concat(r.IgnoreErrorsFrom ?? new List<string>()).Any(Text.HadHidden))
+        {
+            noticed.Add("The agent's text contained invisible or direction-changing characters. They were removed, so what you see is what it says.");
+        }
+
+        var p = new Proposal
+        {
+            Kind = ProposalKind.Change,
+            ThreadId = thread?.Id,
+            TokenId = t.Id,
+            TokenName = t.Name,
+            Title = Clip(body.Title, 200),
+            Description = Clip(body.Description, 4000),
+            Reason = Clip(body.Reason, 4000),
+            SensitiveInfo = body.SensitiveInfo!.Select(x => Clip(x, 300)).Where(x => x.Length > 0).Take(20).ToList(),
+            Noticed = noticed,
+            Warning = "Replaces all metadata of the shows you tick: tags, titles and other details you edited by hand are removed unless the metadata sites supply them. Descriptions that come back empty are put back. This can't be undone.",
+            Refresh = new TitleRefresh
+            {
+                LibraryId = library.Id,
+                Library = library.Name,
+                StopAtUtc = stopAt.UtcDateTime,
+                BatchSize = r.BatchSize ?? 5,
+                PauseSeconds = r.PauseSeconds ?? 30,
+                IgnoreErrorsFrom = ignore,
+            },
+            ExpiresUtc = DateTime.UtcNow.AddHours(Math.Clamp(config.ProposalExpiryHours, 1, 24 * 30)),
+        };
+        _store.AddProposal(p);
+        _audit.Add(t.Name, t.Id, "propose", $"title refresh in {library.Name}: {p.Title}", "info", from);
         return Ok(ForAgent(p));
     }
 
@@ -857,7 +938,8 @@ public class AgentApiController : ControllerBase
         p.Path,
         p.IsTest,
         Receives = p.IsTest ? p.Receives : null,
-        Steps = p.Kind == ProposalKind.Change ? p.AllSteps().Select(x => new { x.Description, x.Method, x.Path, x.ResultStatus, x.Result, Checks = p.IsTest ? x.Checks : null, Returns = p.IsTest ? x.Returns : null, CheckResults = p.IsTest ? x.CheckResults : null, Returned = p.IsTest ? x.Returned : null }) : null,
+        p.Refresh,
+        Steps = p.Kind == ProposalKind.Change && p.Refresh is null ? p.AllSteps().Select(x => new { x.Description, x.Method, x.Path, x.ResultStatus, x.Result, Checks = p.IsTest ? x.Checks : null, Returns = p.IsTest ? x.Returns : null, CheckResults = p.IsTest ? x.CheckResults : null, Returned = p.IsTest ? x.Returned : null }) : null,
         p.Scope,
         p.Hours,
         p.CreatedUtc,
@@ -902,6 +984,9 @@ public class AgentApiController : ControllerBase
         /// <summary>True for a read-only test (GET steps with checks and returns).</summary>
         public bool? Test { get; set; }
 
+        /// <summary>Instead of steps: refresh the shows in a library whose titles are in Japanese, Chinese or Korean characters.</summary>
+        public RefreshBody? RefreshTitles { get; set; }
+
         /// <summary>For a test: what will be sent back, in plain words.</summary>
         public List<string>? Receives { get; set; }
 
@@ -912,6 +997,21 @@ public class AgentApiController : ControllerBase
         public string? Path { get; set; }
 
         public JsonElement? Body { get; set; }
+    }
+
+    public class RefreshBody
+    {
+        /// <summary>The library's name or id.</summary>
+        public string? Library { get; set; }
+
+        /// <summary>When to stop, with a time zone.</summary>
+        public string? StopAt { get; set; }
+
+        public int? BatchSize { get; set; }
+
+        public int? PauseSeconds { get; set; }
+
+        public List<string>? IgnoreErrorsFrom { get; set; }
     }
 
     public class StepBody
