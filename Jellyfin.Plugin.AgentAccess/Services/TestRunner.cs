@@ -36,8 +36,9 @@ public static partial class TestRunner
             return "A test can only read: every step must be a GET.";
         }
 
-        // The same path rules as for changes (safe characters, blocked areas, nothing about this plugin).
-        var refusal = ChangePolicy.Refuse("POST", path, string.Empty, extraBlocks);
+        // The same path rules as for changes (safe characters, blocked areas, nothing about this plugin). PUT, because a
+        // POST to /System/Configuration has an extra rule about its body that makes no sense for a read.
+        var refusal = ChangePolicy.Refuse("PUT", path, string.Empty, extraBlocks);
         if (refusal is not null)
         {
             return refusal.Replace("Changes under", "Tests under", StringComparison.Ordinal).Replace("Changes to", "Tests of", StringComparison.Ordinal);
@@ -50,6 +51,12 @@ public static partial class TestRunner
             {
                 return $"Tests under {block} are never allowed (their answers hold secrets).";
             }
+        }
+
+        // These are GETs too, but they start playback or transcoding, or download whole files.
+        if (MediaPath().IsMatch(normal))
+        {
+            return "Tests can't open media streams or downloads: that would start playback work or download whole files.";
         }
 
         return null;
@@ -108,7 +115,7 @@ public static partial class TestRunner
     }
 
     /// <summary>One line in words for each question, shown on the card and kept in the history.</summary>
-    public static string Describe(TestCheck c) => (string.IsNullOrEmpty(c.Path) ? "the status" : c.Path) + c.Op switch
+    public static string Describe(TestCheck c) => (string.IsNullOrEmpty(c.Path) ? "the answer code" : c.Path) + c.Op switch
     {
         "exists" => " is present",
         "missing" => " is missing",
@@ -121,11 +128,18 @@ public static partial class TestRunner
         _ => string.Empty,
     };
 
-    /// <summary>Runs the checks on the answer and picks out the requested values. The answer itself is not kept.</summary>
-    public static void Evaluate(ProposalStep step, int? status, string? body, Func<string, string> redact)
+    /// <summary>
+    /// Runs the checks on the answer and picks out the requested values. The answer itself is not kept.
+    /// <paramref name="redact"/> applies the settings rules to a value, given the name it is stored under. A check on a
+    /// value those rules hide isn't answered: yes/no answers would otherwise let an agent guess it piece by piece.
+    /// </summary>
+    public static void Evaluate(ProposalStep step, int status, string? body, bool tooLarge, Func<JsonNode?, string?, JsonNode?> redact)
     {
+        var answered = status > 0;
+        var good = status is >= 200 and < 300;
         JsonNode? root = null;
-        if (!string.IsNullOrWhiteSpace(body))
+        string? problem = !answered ? "no answer from Jellyfin" : !good ? $"Jellyfin answered {status}" : tooLarge ? "the answer is too large" : null;
+        if (problem is null && !string.IsNullOrWhiteSpace(body))
         {
             try
             {
@@ -133,64 +147,120 @@ public static partial class TestRunner
             }
             catch (JsonException)
             {
-                root = JsonValue.Create(body.Length > 100_000 ? body[..100_000] : body);
+                problem = "the answer isn't JSON";
             }
         }
 
         var results = new List<string>();
         foreach (var c in step.Checks)
         {
-            var found = Lookup(root, c.Path, status, out var value);
-            bool pass;
-            switch (c.Op)
+            var why = c.Path.Length == 0 ? (answered ? null : problem) : problem;
+            string line;
+            try
             {
-                case "exists": pass = found; break;
-                case "missing": pass = !found; break;
-                case "equals": pass = found && Same(value, c.Value!); break;
-                case "notEquals": pass = !found || !Same(value, c.Value!); break;
-                case "min": pass = found && Number(value) is { } n1 && n1 >= double.Parse(c.Value!, CultureInfo.InvariantCulture); break;
-                case "max": pass = found && Number(value) is { } n2 && n2 <= double.Parse(c.Value!, CultureInfo.InvariantCulture); break;
-                case "contains": pass = found && Text(value).Contains(c.Value!, StringComparison.OrdinalIgnoreCase); break;
-                case "notContains": pass = !found || !Text(value).Contains(c.Value!, StringComparison.OrdinalIgnoreCase); break;
-                default: pass = false; break;
+                line = why is not null ? $"NOT CHECKED: {Describe(c)} ({why})" : Check(c, root, status, redact);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or RegexMatchTimeoutException)
+            {
+                line = $"NOT CHECKED: {Describe(c)} (the answer couldn't be read)";
             }
 
-            results.Add((pass ? "PASS: " : "FAIL: ") + Describe(c));
+            results.Add(line);
         }
 
         var returned = new Dictionary<string, string>();
         foreach (var path in step.Returns)
         {
-            if (!Lookup(root, path, status, out var value))
+            var why = path.Length == 0 ? (answered ? null : problem) : problem;
+            try
             {
-                returned[path] = "(not found)";
-                continue;
+                returned[path.Length == 0 ? "status" : path] = why is not null ? $"(not read: {why})"
+                    : !Lookup(root, path, status, out var hit) ? "(not found)"
+                    : TooBig(hit.Source) ? "(too much text: ask for something smaller)"
+                    : hit.IsLength && Hidden(hit, redact) ? "(hidden)"
+                    : hit.IsLength ? Text(hit.Value)
+                    : Clip(Text(redact(hit.Value?.DeepClone(), hit.Key)), 300);
             }
-
-            // A version number (1.0.7.0) reads like an address to the redaction, so a value asked for as a version is kept.
-            var text = Text(value);
-            returned[path] = LastName(path).Contains("version", StringComparison.OrdinalIgnoreCase) && VersionNumber().IsMatch(text) ? text : Clip(redact(text), 300);
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or RegexMatchTimeoutException)
+            {
+                returned[path] = "(the answer couldn't be read)";
+            }
         }
 
         step.CheckResults = results;
         step.Returned = returned;
         step.ResultStatus = status;
-        var passed = results.Count(r => r.StartsWith("PASS", StringComparison.Ordinal));
-        step.Result = $"{passed} of {results.Count} checks passed" + (returned.Count > 0 ? $"; {returned.Count} value(s) returned" : string.Empty) + ".";
+        step.Result = Summary(results) + (returned.Count > 0 ? $" {returned.Count} value(s) returned." : string.Empty);
     }
 
-    private static string LastName(string path) => path[(path.LastIndexOfAny(new[] { '.', ']' }) + 1)..];
+    public static string Summary(IReadOnlyCollection<string> results)
+    {
+        var passed = results.Count(r => r.StartsWith("PASS", StringComparison.Ordinal));
+        var skipped = results.Count(r => r.StartsWith("NOT CHECKED", StringComparison.Ordinal));
+        return results.Count == 0 ? "No checks." : $"{passed} of {results.Count} checks passed{(skipped > 0 ? $", {skipped} not checked" : string.Empty)}.";
+    }
 
-    [GeneratedRegex(@"^\d{1,5}(\.\d{1,5}){1,3}$")]
-    private static partial Regex VersionNumber();
+    private static string Check(TestCheck c, JsonNode? root, int status, Func<JsonNode?, string?, JsonNode?> redact)
+    {
+        var found = Lookup(root, c.Path, status, out var hit);
+        if (c.Op is "exists" or "missing")
+        {
+            return (found == (c.Op == "exists") ? "PASS: " : "FAIL: ") + Describe(c);
+        }
+
+        // Not found is a failure for the "is not" checks too: a mistyped path must not look like a pass.
+        if (!found)
+        {
+            return $"FAIL: {Describe(c)} (not found)";
+        }
+
+        if (TooBig(hit.Source))
+        {
+            return $"NOT CHECKED: {Describe(c)} (too much text: check something smaller)";
+        }
+
+        if (Hidden(hit, redact))
+        {
+            return $"NOT CHECKED: {Describe(c)} (the value is hidden)";
+        }
+
+        var text = Text(hit.Value);
+        var pass = c.Op switch
+        {
+            "equals" => text.Equals(c.Value, StringComparison.OrdinalIgnoreCase),
+            "notEquals" => !text.Equals(c.Value, StringComparison.OrdinalIgnoreCase),
+            "min" => Number(text) is { } n && n >= Number(c.Value),
+            "max" => Number(text) is { } n && n <= Number(c.Value),
+            "contains" => text.Contains(c.Value!, StringComparison.OrdinalIgnoreCase),
+            "notContains" => !text.Contains(c.Value!, StringComparison.OrdinalIgnoreCase),
+            _ => false,
+        };
+        return (pass ? "PASS: " : "FAIL: ") + Describe(c);
+    }
+
+    /// <summary>What a path leads to: the value, the node it was read from and the name that node is stored under.</summary>
+    private readonly record struct Hit(JsonNode? Value, JsonNode? Source, string? Key, bool IsLength);
+
+    /// <summary>True when the redaction rules change the value (for a length: the text it was measured on).</summary>
+    private static bool Hidden(Hit hit, Func<JsonNode?, string?, JsonNode?> redact)
+    {
+        // How many items a list or object has gives nothing away.
+        if (hit.Source is null || (hit.IsLength && hit.Source is not JsonValue))
+        {
+            return false;
+        }
+
+        var raw = Text(hit.Source);
+        var shown = Text(redact(hit.Source.DeepClone(), hit.Key));
+        return !string.Equals(raw, shown, StringComparison.Ordinal);
+    }
+
+    private static bool TooBig(JsonNode? node) => node is JsonArray or JsonObject && node.ToJsonString().Length > 200_000;
 
     private static string Clip(string s, int max) => s.Length <= max ? s : s[..max] + "…";
 
-    private static bool Same(JsonNode? value, string expected) =>
-        string.Equals(Text(value), expected, StringComparison.OrdinalIgnoreCase);
-
-    private static double? Number(JsonNode? value) =>
-        double.TryParse(Text(value), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : null;
+    private static double? Number(string? text) =>
+        double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : null;
 
     private static string Text(JsonNode? value) => value switch
     {
@@ -200,19 +270,23 @@ public static partial class TestRunner
     };
 
     /// <summary>Follows a path such as Items[0].Name or Plugins.length. An empty path is the HTTP status.</summary>
-    private static bool Lookup(JsonNode? root, string path, int? status, out JsonNode? value)
+    private static bool Lookup(JsonNode? root, string path, int status, out Hit hit)
     {
-        value = null;
+        hit = default;
         if (string.IsNullOrEmpty(path))
         {
-            value = status is null ? null : JsonValue.Create(status.Value);
-            return status is not null;
+            var code = JsonValue.Create(status);
+            hit = new Hit(code, null, null, false);
+            return true;
         }
 
         var node = root;
+        JsonNode? source = null;
+        string? name = null;
+        var isLength = false;
         foreach (Match m in PathPart().Matches(path))
         {
-            if (node is null)
+            if (node is null || isLength)
             {
                 return false;
             }
@@ -231,10 +305,11 @@ public static partial class TestRunner
             var key = m.Groups[1].Value;
             if (node is JsonObject obj)
             {
-                var hit = obj.FirstOrDefault(kv => kv.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
-                if (hit.Key is not null)
+                var field = obj.FirstOrDefault(kv => kv.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+                if (field.Key is not null)
                 {
-                    node = hit.Value;
+                    node = field.Value;
+                    name = field.Key;
                     continue;
                 }
             }
@@ -253,6 +328,8 @@ public static partial class TestRunner
                     return false;
                 }
 
+                source = node;
+                isLength = true;
                 node = JsonValue.Create(len);
                 continue;
             }
@@ -260,12 +337,15 @@ public static partial class TestRunner
             return false;
         }
 
-        value = node;
+        hit = new Hit(node, isLength ? source : node, name, isLength);
         return true;
     }
 
     [GeneratedRegex(@"^(?:[A-Za-z0-9_\-]+|\[\d{1,4}\])(?:\.[A-Za-z0-9_\-]+|\[\d{1,4}\])*$|^$")]
     private static partial Regex SafeJsonPath();
+
+    [GeneratedRegex(@"(?i)^/(Videos|Audio|LiveStreams|LiveTv/LiveStreamFiles|LiveTv/LiveRecordings|socket)(/|$)|^/Items/[^/]+/(Download|File)$")]
+    private static partial Regex MediaPath();
 
     [GeneratedRegex(@"([A-Za-z0-9_\-]+)|\[(\d+)\]")]
     private static partial Regex PathPart();

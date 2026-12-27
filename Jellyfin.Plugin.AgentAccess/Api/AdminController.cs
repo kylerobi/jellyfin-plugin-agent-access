@@ -17,9 +17,15 @@ public class AdminController : ControllerBase
     private readonly AuditLog _audit;
     private readonly Redactor _redact;
     private readonly ServerReader _reader;
+    private readonly TitleRefresher _refresher;
+    private readonly SettingsRunner _settings;
+    private readonly JobRunner _jobs;
 
-    public AdminController(AccessStore store, AuditLog audit, Redactor redact, ServerReader reader)
+    public AdminController(AccessStore store, AuditLog audit, Redactor redact, ServerReader reader, TitleRefresher refresher, SettingsRunner settings, JobRunner jobs)
     {
+        _jobs = jobs;
+        _settings = settings;
+        _refresher = refresher;
         _reader = reader;
         _store = store;
         _audit = audit;
@@ -101,6 +107,8 @@ public class AdminController : ControllerBase
         {
             Name = body.Name!.Trim(),
             CanPropose = body.CanPropose ?? true,
+            // Left out, a token without any scope hides everything.
+            HideAll = body.HideAll ?? body.Scopes is not { Count: > 0 },
             AllowedNetworks = networks,
             RequestsPerMinute = Math.Max(0, body.RequestsPerMinute ?? 0),
             CreatedBy = AdminName,
@@ -108,7 +116,7 @@ public class AdminController : ControllerBase
         };
         token.Scopes = Grants(body.Scopes, token.ExpiresUtc, null);
         var secret = _store.AddToken(token);
-        _audit.Add(Actor, token.Id, "create-token", $"{token.Name}: {days} day(s), scopes {string.Join(", ", token.Scopes.Keys)}", "info", From);
+        _audit.Add(Actor, token.Id, "create-token", $"{token.Name}: {days} day(s), {Reads(token)}", "info", From);
         return Ok(new { Token = ForAdmin(_store.Token(token.Id)!), Secret = secret });
     }
 
@@ -125,6 +133,7 @@ public class AdminController : ControllerBase
         {
             t.Name = body.Name!.Trim();
             t.CanPropose = body.CanPropose ?? t.CanPropose;
+            t.HideAll = body.HideAll ?? t.HideAll;
             t.AllowedNetworks = networks;
             t.RequestsPerMinute = Math.Max(0, body.RequestsPerMinute ?? t.RequestsPerMinute);
             if (body.Days is { } days)
@@ -144,7 +153,7 @@ public class AdminController : ControllerBase
             return NotFound(new { error = "No such token." });
         }
 
-        _audit.Add(Actor, id, "update-token", $"{updated.Name}: expires {updated.ExpiresUtc:u}, scopes {string.Join(", ", updated.Scopes.Keys)}", "info", From);
+        _audit.Add(Actor, id, "update-token", $"{updated.Name}: expires {updated.ExpiresUtc:u}, {Reads(updated)}", "info", From);
         return Ok(ForAdmin(updated));
     }
 
@@ -225,7 +234,7 @@ public class AdminController : ControllerBase
     /// it with the administrator's own sign-in and then reports the result. Each proposal can only be approved once.
     /// </summary>
     [HttpPost("Proposals/{id}/Approve")]
-    public IActionResult Approve([FromRoute] Guid id, [FromBody] ApproveBody? body)
+    public async Task<IActionResult> Approve([FromRoute] Guid id, [FromBody] ApproveBody? body)
     {
         if (Config.Paused)
         {
@@ -315,6 +324,21 @@ public class AdminController : ControllerBase
             return Ok(done);
         }
 
+        if (p.Refresh is not null)
+        {
+            return StartRefresh(p, token, body);
+        }
+
+        if (p.Job is not null)
+        {
+            return StartJob(p, token, body);
+        }
+
+        if (p.Settings is not null)
+        {
+            return await ChangeSettings(p, token, body).ConfigureAwait(false);
+        }
+
         var running = _store.Transition(id, ProposalStatus.Pending, x =>
         {
             x.Status = ProposalStatus.Running;
@@ -370,6 +394,222 @@ public class AdminController : ControllerBase
         return Ok(running);
     }
 
+    /// <summary>What a settings change would do: the current values next to the new ones. The agent never gets these.</summary>
+    [HttpGet("Proposals/{id}/Settings")]
+    public IActionResult PreviewSettings([FromRoute] Guid id)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return _store.Proposal(id) is { Settings: not null } p ? Ok(_settings.Show(p)) : NotFound(new { error = "No such settings change." });
+    }
+
+    /// <summary>Puts back the values a settings change replaced.</summary>
+    [HttpPost("Proposals/{id}/Undo")]
+    public async Task<IActionResult> UndoSettings([FromRoute] Guid id)
+    {
+        var problem = _store.Proposal(id) is { Status: ProposalStatus.Running, Settings.Keep: not null }
+            ? await _settings.DontKeep(id, AdminName).ConfigureAwait(false)
+            : await _settings.Undo(id, AdminName, OwnAddress()).ConfigureAwait(false);
+        var p = _store.Proposal(id);
+        _audit.Add(Actor, p?.TokenId, "undo-settings", problem ?? p!.Title, problem is null ? "info" : "error", From);
+        return problem is null ? Ok(p) : Conflict(new { error = problem });
+    }
+
+    /// <summary>Keeps a network change. Getting here at all shows that the Dashboard can still be reached.</summary>
+    [HttpPost("Proposals/{id}/Keep")]
+    public async Task<IActionResult> KeepSettings([FromRoute] Guid id)
+    {
+        var problem = await _settings.Keep(id).ConfigureAwait(false);
+        var p = _store.Proposal(id);
+        _audit.Add(Actor, p?.TokenId, "keep-settings", problem ?? p!.Title, problem is null ? "info" : "error", From);
+        return problem is null ? Ok(p) : Conflict(new { error = problem });
+    }
+
+    /// <summary>A first draft of what could be shared about a finished proposal, with secrets, names and addresses hidden.</summary>
+    [HttpGet("Proposals/{id}/Share")]
+    public IActionResult ShareDraft([FromRoute] Guid id)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (_store.Proposal(id) is not { } p)
+        {
+            return NotFound(new { error = "No such proposal." });
+        }
+
+        var steps = p.Settings is null && p.Refresh is null && p.Job is null && p.Kind == ProposalKind.Change
+            ? string.Join("\n", p.AllSteps().Select((x, i) => $"Step {i + 1}: {x.ResultStatus} {x.Result}".Trim()))
+            : null;
+        return Ok(new { Text = _redact.Text(p.Shared ?? p.Settings?.AdminDetail ?? p.AdminDetail ?? steps ?? p.Result ?? string.Empty, new AgentToken()) });
+    }
+
+    /// <summary>Gives the agent the exact text the administrator wrote or left in the box. Empty takes it back.</summary>
+    [HttpPost("Proposals/{id}/Share")]
+    public IActionResult Share([FromRoute] Guid id, [FromBody] RejectBody? body)
+    {
+        var text = Text.Clean(body?.Note, 8000);
+        var p = _store.Annotate(id, x => x.Shared = text.Length == 0 ? null : text);
+        if (p is null)
+        {
+            return Conflict(new { error = "Only something that has finished can be shared." });
+        }
+
+        _audit.Add(Actor, p.TokenId, "share", text.Length == 0 ? "Nothing any more: " + p.Title : p.Title, "info", From);
+        return Ok(p);
+    }
+
+    private Uri OwnAddress() => ServerHealth.OwnAddress(HttpContext);
+
+    private async Task<IActionResult> ChangeSettings(Proposal p, AgentToken token, ApproveBody? body)
+    {
+        var asked = p.Settings!.Items.Select(x => ((string?)x.Area, x.TargetId?.ToString("N") ?? x.Target, (string?)x.Setting, System.Text.Json.JsonDocument.Parse(x.Value).RootElement)).ToList();
+        // Checked again at approval in case the block list, settings or plugins changed since it was proposed.
+        if (_settings.Check(asked, Config).Error is { } refusal)
+        {
+            return Conflict(new { error = refusal });
+        }
+
+        var now = _settings.Show(p);
+        if (now.Problems.Count > 0)
+        {
+            return Conflict(new { error = string.Join(" ", now.Problems) });
+        }
+
+        if (body?.Mark != now.Mark)
+        {
+            return Conflict(new { error = "One of these settings changed after this card was shown. Look at the new values and approve again." });
+        }
+
+        var running = _store.Transition(p.Id, ProposalStatus.Pending, x =>
+        {
+            x.Status = ProposalStatus.Running;
+            x.DecidedUtc = DateTime.UtcNow;
+            x.DecidedBy = AdminName;
+            x.Note = string.IsNullOrWhiteSpace(body.Note) ? null : body.Note.Trim();
+        });
+        if (running is null)
+        {
+            return Conflict(new { error = "This proposal was already decided." });
+        }
+
+        _audit.Add(Actor, token.Id, "approve", $"{p.Settings.Items.Count} setting(s): {p.Title}", "info", From);
+        // Not tied to this request: closing the page must not leave a change half checked.
+        var done = await _settings.Run(p.Id, OwnAddress()).ConfigureAwait(false);
+        if (done is null)
+        {
+            _store.Transition(p.Id, ProposalStatus.Running, x =>
+            {
+                x.Status = ProposalStatus.Pending;
+                x.DecidedUtc = null;
+                x.DecidedBy = null;
+            });
+            return Conflict(new { error = "Another settings change is running. Try again in a moment." });
+        }
+
+        return Ok(done);
+    }
+
+    /// <summary>The shows a title refresh would change, for the administrator to look through. The agent never gets these.</summary>
+    [HttpGet("Proposals/{id}/Shows")]
+    public IActionResult RefreshShows([FromRoute] Guid id)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return _store.Proposal(id)?.Refresh is { } r ? Ok(_refresher.Matches(r.LibraryId)) : NotFound(new { error = "No such title refresh." });
+    }
+
+    /// <summary>Ends a running title refresh. The show it is working on is stopped too.</summary>
+    [HttpPost("Proposals/{id}/Stop")]
+    public IActionResult StopRefresh([FromRoute] Guid id)
+    {
+        if (!_refresher.Stop(id) && !_jobs.Stop(id))
+        {
+            return Conflict(new { error = "This isn't running." });
+        }
+
+        _audit.Add(Actor, _store.Proposal(id)?.TokenId, "stop", _store.Proposal(id)?.Title ?? string.Empty, "info", From);
+        return NoContent();
+    }
+
+    private IActionResult StartJob(Proposal p, AgentToken token, ApproveBody? body)
+    {
+        // Checked again: the library or task can be gone, or the block list changed.
+        if (_jobs.Prepare(p.Job!, Config.ExtraBlockedPaths) is { } refusal)
+        {
+            return Conflict(new { error = refusal });
+        }
+
+        if (_reader.JobRisk(p.Job!) is { } risk && !ServerReader.CodeChangeAllowed(Config, "POST", string.Empty, risk))
+        {
+            return Conflict(new { error = risk + " Proposals like this are turned off in Settings." });
+        }
+
+        var running = _store.Transition(p.Id, ProposalStatus.Pending, x =>
+        {
+            x.Status = ProposalStatus.Running;
+            x.DecidedUtc = DateTime.UtcNow;
+            x.DecidedBy = AdminName;
+            x.Note = string.IsNullOrWhiteSpace(body?.Note) ? null : body!.Note!.Trim();
+            x.Job!.StopAtUtc = DateTime.UtcNow.AddHours(x.Job.MaxHours);
+        });
+        if (running is null)
+        {
+            return Conflict(new { error = "This proposal was already decided." });
+        }
+
+        if (_jobs.Start(p.Id, OwnAddress()) is { } busy)
+        {
+            _store.Transition(p.Id, ProposalStatus.Running, x =>
+            {
+                x.Status = ProposalStatus.Pending;
+                x.DecidedUtc = null;
+                x.DecidedBy = null;
+            });
+            return Conflict(new { error = busy });
+        }
+
+        _audit.Add(Actor, token.Id, "approve", $"{p.Job!.Kind} {p.Job.Target}: {p.Title}", "info", From);
+        return Ok(running);
+    }
+
+    private IActionResult StartRefresh(Proposal p, AgentToken token, ApproveBody? body)
+    {
+        if (p.Refresh!.StopAtUtc <= DateTime.UtcNow)
+        {
+            return Conflict(new { error = "Its stop time has passed. Reject it and ask for a new one." });
+        }
+
+        // The administrator approves the shows that were on the card, not whatever matches later.
+        if (body?.Shows is not { Count: > 0 } shows)
+        {
+            return BadRequest(new { error = "Tick at least one show." });
+        }
+
+        var running = _store.Transition(p.Id, ProposalStatus.Pending, x =>
+        {
+            x.Status = ProposalStatus.Running;
+            x.DecidedUtc = DateTime.UtcNow;
+            x.DecidedBy = AdminName;
+            x.Note = string.IsNullOrWhiteSpace(body.Note) ? null : body.Note.Trim();
+            x.Refresh!.Chosen = shows.Count;
+        });
+        if (running is null)
+        {
+            return Conflict(new { error = "This proposal was already decided." });
+        }
+
+        if (_refresher.Start(p.Id, shows) is { } busy)
+        {
+            // Nothing ran, so it can be approved again once the other one is done.
+            _store.Transition(p.Id, ProposalStatus.Running, x =>
+            {
+                x.Status = ProposalStatus.Pending;
+                x.DecidedUtc = null;
+                x.DecidedBy = null;
+            });
+            return Conflict(new { error = busy });
+        }
+
+        _audit.Add(Actor, token.Id, "approve", $"title refresh, {shows.Count} show(s) in {p.Refresh.Library}: {p.Title}", "info", From);
+        return Ok(running);
+    }
+
     [HttpPost("Proposals/{id}/Reject")]
     public IActionResult RejectProposal([FromRoute] Guid id, [FromBody] RejectBody? body)
     {
@@ -388,6 +628,11 @@ public class AdminController : ControllerBase
     public IActionResult Result([FromRoute] Guid id, [FromBody] ResultBody body)
     {
         var prop = _store.Proposal(id);
+        if (prop?.Refresh is not null || prop?.Settings is not null || prop?.Job is not null)
+        {
+            return Conflict(new { error = "This runs on the server and reports its own result." });
+        }
+
         var token = prop is null ? null : _store.Token(prop.TokenId);
         // The assistant can read this result, so it is redacted as if read with no extra scopes.
         var bare = new AgentToken { Id = token?.Id ?? Guid.Empty };
@@ -443,25 +688,20 @@ public class AdminController : ControllerBase
     /// </summary>
     private IActionResult TestResult(Guid id, Proposal prop, AgentToken? token, AgentToken bare, ResultBody body, List<ResultBody> results)
     {
-        string Hide(string s) => _redact.Text(s, bare);
         var ran = results.Count > 0 ? results : new List<ResultBody> { body };
-        var ok = ran.Count == prop.Steps.Count && ran.All(r => r.Status is >= 200 and < 300);
+        // Every step got an answer. Whether the checks passed is what the test reports, not whether it ran.
+        var ok = ran.Count == prop.Steps.Count && ran.All(r => r.Status > 0);
         var p = _store.Transition(id, ProposalStatus.Running, x =>
         {
-            var passed = 0;
-            var total = 0;
-            for (var i = 0; i < x.Steps.Count; i++)
+            var lines = new List<string>();
+            for (var i = 0; i < x.Steps.Count && i < ran.Count; i++)
             {
-                if (i < ran.Count)
-                {
-                    TestRunner.Evaluate(x.Steps[i], ran[i].Status, ran[i].Body, Hide);
-                    passed += x.Steps[i].CheckResults!.Count(r => r.StartsWith("PASS", StringComparison.Ordinal));
-                    total += x.Steps[i].CheckResults!.Count;
-                }
+                var personal = ChangePolicy.TouchesPersonalDataPlugin(x.Steps[i].Path);
+                TestRunner.Evaluate(x.Steps[i], ran[i].Status, ran[i].Body, ran[i].TooLarge, (node, key) => _redact.Settings(personal ? Redactor.HideContactFields(node, key) : node, bare, key));
+                lines.AddRange(x.Steps[i].CheckResults!);
             }
 
-            var summary = $"{passed} of {total} checks passed" + (ok ? "." : "; not every step could be run.");
-            Finish(x, ok, ran.LastOrDefault()?.Status, summary);
+            Finish(x, ok, ran[^1].Status, TestRunner.Summary(lines) + (ok ? string.Empty : " Not every step could be run."));
         });
         if (p is null)
         {
@@ -476,6 +716,7 @@ public class AdminController : ControllerBase
     public object ClearHistory()
     {
         var n = _store.ClearHistory();
+        _settings.Tidy();
         _audit.Add(Actor, null, "clear-history", $"{n} decided proposal(s) removed", "info", From);
         return new { Removed = n };
     }
@@ -620,6 +861,8 @@ public class AdminController : ControllerBase
         return null;
     }
 
+    private static string Reads(AgentToken t) => t.HideAll ? "hides everything" : "scopes " + string.Join(", ", t.Scopes.Keys);
+
     private static object ForAdmin(AgentToken t) => new
     {
         t.Id,
@@ -627,6 +870,7 @@ public class AdminController : ControllerBase
         t.Hint,
         t.Scopes,
         t.CanPropose,
+        t.HideAll,
         t.AllowedNetworks,
         t.RequestsPerMinute,
         t.CreatedUtc,
@@ -661,6 +905,9 @@ public class AdminController : ControllerBase
 
         public bool? CanPropose { get; set; }
 
+        /// <summary>The agent reads nothing about the server and gets outcomes only.</summary>
+        public bool? HideAll { get; set; }
+
         public List<string>? AllowedNetworks { get; set; }
 
         public int? RequestsPerMinute { get; set; }
@@ -672,6 +919,12 @@ public class AdminController : ControllerBase
         public int? Hours { get; set; }
 
         public string? Note { get; set; }
+
+        /// <summary>Title refreshes only: the shows the administrator left ticked.</summary>
+        public List<Guid>? Shows { get; set; }
+
+        /// <summary>Settings changes only: the mark of the values the administrator was shown.</summary>
+        public string? Mark { get; set; }
     }
 
     public class RejectBody
@@ -684,6 +937,9 @@ public class AdminController : ControllerBase
         public int Status { get; set; }
 
         public string? Body { get; set; }
+
+        /// <summary>Test steps: the answer was too large to send for checking, so Body is empty.</summary>
+        public bool TooLarge { get; set; }
 
         /// <summary>One result per step that ran, in order (multi-step proposals).</summary>
         public List<ResultBody>? Steps { get; set; }

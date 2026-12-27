@@ -39,6 +39,9 @@
                 #AgentAccessPage .aa-step { margin: .8em 0; padding-left: .8em; border-left: 3px solid rgba(255,255,255,.15); }
                 #AgentAccessPage .aa-cautionbox { margin: .6em 0; padding: .5em .8em; border-radius: var(--aa-round); background: rgba(224,160,48,.12); border: 1px solid var(--aa-warn); }
                 #AgentAccessPage .aa-okbox { margin: .6em 0; padding: .5em .8em; border-radius: var(--aa-round); background: rgba(60,170,110,.12); border: 1px solid rgba(60,170,110,.6); }
+                #AgentAccessPage progress.aa-runbar { display: block; width: 100%; height: .6em; margin: .6em 0 .2em; accent-color: var(--theme-primary-color, #00a4dc); }
+                #AgentAccessPage .aa-showlist { max-height: 22em; overflow: auto; margin: .5em 0; }
+                #AgentAccessPage .aa-showlist label { display: block; padding: .2em 0; overflow-wrap: anywhere; }
                 #AgentAccessPage .aa-call { font-family: monospace; padding: .4em .7em; border-radius: var(--aa-round); background: rgba(0,0,0,.35); overflow-wrap: anywhere; }
                 #AgentAccessPage .aa-call b { color: var(--aa-accent); margin-right: .5em; }
                 #AgentAccessPage pre.aa-json { max-height: 22em; overflow: auto; margin: .5em 0; padding: .6em .8em; border-radius: var(--aa-round); background: rgba(0,0,0,.35); font-size: .85em; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -48,6 +51,10 @@
                 #AgentAccessPage table.aa-diff th:first-child { width: 28%; }
                 #AgentAccessPage table.aa-diff td:first-child { font-family: monospace; }
                 #AgentAccessPage table.aa-diff .aa-cell { max-height: 12em; overflow: auto; white-space: pre-wrap; }
+                #AgentAccessPage table.aa-diff .aa-lines { max-height: 30em; font-family: monospace; }
+                #AgentAccessPage .aa-lines .aa-add { color: #8fe08a; }
+                #AgentAccessPage .aa-lines .aa-del { color: #ff9a9a; }
+                #AgentAccessPage .aa-lines .aa-gap { border-top: 1px dashed rgba(255,255,255,.2); margin: .4em 0; }
                 #AgentAccessPage table.aa-diff .aa-old { color: #ff9a9a; text-decoration: line-through; }
                 #AgentAccessPage table.aa-diff .aa-new { color: #8fe08a; }
                 #AgentAccessPage .aa-btns { margin-top: .7em; display: flex; flex-wrap: wrap; gap: .5em; align-items: center; }
@@ -80,6 +87,7 @@
                 #AgentAccessPage .aa-secret code { display: block; margin: .5em 0; padding: .5em .7em; border-radius: var(--aa-round); background: rgba(0,0,0,.4); font-size: 1.05em; user-select: all; overflow-wrap: anywhere; }
                 #AgentAccessPage details summary { cursor: pointer; opacity: .85; margin: .3em 0; }
                 #AgentAccessPage h2.sectionTitle { margin-top: 1.6em; }
+                #AgentAccessPage .aa-approve:disabled { opacity: .4; cursor: not-allowed; }
                 #AgentAccessPage .aa-danger { background: var(--aa-bad) !important; color: #fff !important; }
             </style>
 
@@ -101,7 +109,8 @@
 
             <!-- ============ Waiting ============ -->
             <div class="aa-tab aa-on" data-tab="waiting">
-                <p class="aa-meta" style="margin-top:0">Changes and read permissions that a token has asked for. Nothing happens until you approve it. An approved change runs from this page with your own sign-in.</p>
+                <p class="aa-meta" style="margin-top:0">Changes and read permissions that a token has asked for. Nothing happens until you approve it. An approved change runs from this page with your own sign-in. Settings changed by name, library scans and tasks run on the server, which checks that everything still works.</p>
+                <div id="RunningList"></div>
                 <div id="PendingList"></div>
                 <div class="aa-msg" id="WaitingMsg"></div>
             </div>
@@ -137,10 +146,14 @@
                         <div class="aa-field"><label for="TokRpm">Requests per minute</label><input type="number" id="TokRpm" min="0" /><div class="fieldDescription">0 = the limit in Settings.</div></div>
                     </div>
                     <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="TokPropose" /><span>Can propose changes (each one still needs your approval)</span></label>
+                    <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="TokHide" /><span>Hide everything</span></label>
+                    <div class="fieldDescription" style="margin:-.5em 0 1em">The agent reads nothing about your server. It can still name what to change or check, and gets back only whether it worked and counts. You see the details here and can share them yourself. The agent can tell from the answers whether a library, plugin or task it names exists, but not whether a user does.</div>
+                    <div id="TokReads">
                     <h3 style="margin-top:1em">What it can read</h3>
                     <div class="aa-meta">Amber scopes are sensitive and start off. You can also allow one for a limited time; the token can ask you for one when it needs it.</div>
                     <div class="aa-scopes" id="TokScopes"></div>
                     <div class="aa-meta" style="margin:.3em 0 1em">With <b>Settings</b>, which plugins' settings it can read is chosen on the <a href="#" id="GoPluginSettings" is="emby-linkbutton" class="button-link">Plugin settings</a> tab.</div>
+                    </div>
                     <div class="aa-field"><label for="TokNets">Only allow from these addresses</label><textarea id="TokNets" placeholder="192.168.1.20&#10;192.168.1.0/24"></textarea><div class="fieldDescription">IP addresses or ranges, one per line. Leave empty to allow any address. Limiting a token to the one machine that uses it means a copied token is useless anywhere else.</div></div>
                     <div class="aa-btns">
                         <button is="emby-button" type="button" class="raised button-submit emby-button" id="TokSaveBtn"><span>Create token</span></button>
@@ -185,6 +198,7 @@
                         <div class="aa-field"><label for="SetRpm">Requests per minute per token</label><input type="number" id="SetRpm" min="1" data-key="RequestsPerMinute" /></div>
                         <div class="aa-field"><label for="SetExpiry">Proposals expire after (hours)</label><input type="number" id="SetExpiry" min="1" data-key="ProposalExpiryHours" /></div>
                         <div class="aa-field"><label for="SetMaxPending">Most waiting proposals per token</label><input type="number" id="SetMaxPending" min="1" data-key="MaxPendingPerToken" /></div>
+                        <div class="aa-field"><label for="SetMaxSteps">Most steps in one proposal</label><input type="number" id="SetMaxSteps" min="1" max="100" data-key="MaxStepsPerProposal" /><div class="fieldDescription">Also counts for tests. Up to 100. You approve all steps at once, so more steps means more to read.</div></div>
                         <div class="aa-field"><label for="SetAudit">Keep the audit log for (days)</label><input type="number" id="SetAudit" min="1" data-key="AuditRetentionDays" /></div>
                         <div class="aa-field"><label for="SetRestartWarn">Warn people before a restart (seconds)</label><input type="number" id="SetRestartWarn" min="0" max="300" data-key="RestartWarningSeconds" /><div class="fieldDescription">When you approve a restart, everyone signed in gets an on-screen message this long before it happens. 0 restarts at once.</div></div>
                         <div class="aa-field"><label for="SetLockout">Wrong tokens before an address is locked out</label><input type="number" id="SetLockout" min="1" data-key="FailedAttemptsBeforeLockout" /><div class="fieldDescription">Counted over 10 minutes; the lockout lasts 15 minutes.</div></div>
@@ -271,6 +285,7 @@
                     state.maxDays = pick(o, 'MaxTokenDays') || 30;
                     state.proposals = r[1] || [];
                     renderStatus();
+                    renderRunning();
                     renderPending();
                     renderThreads();
                     renderHistory();
@@ -320,19 +335,50 @@
             var PLACEHOLDER_ALL = /\[redacted(?:-[a-z]+)?\]/g;
             function hasPlaceholder(v) { return typeof v === 'string' && PLACEHOLDER.test(v); }
 
-            // Puts the real text back where the proposal sends a text with such placeholders. The text around the
-            // placeholders has to match the current text from start to end, so the placeholders stand for what is
-            // really there; if the agent changed the text around them, null is returned and nothing is filled in.
-            function restoreInText(proposed, current) {
+            // One line of the proposal against one line of the current text. Returns the line with the hidden values back in, or
+            // null if anything else on it is different. Whole texts aren't matched at once: browsers refuse patterns that long.
+            function restoreLine(proposed, current) {
                 if (typeof current !== 'string') { return null; }
-                var parts = proposed.split(PLACEHOLDER_ALL);
-                var esc2 = function (t) { return t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); };
-                var re;
-                try { re = new RegExp('^' + parts.map(esc2).join('([^\\s"\'<>]+?)') + '$'); } catch (e) { return null; }
-                var m = re.exec(current);
+                // Never write a dollar sign followed by a brace on this page: Jellyfin takes it for a translation and removes it.
+                var esc2 = function (t) { return t.replace(/[.*+?^{}()|$[\]\\]/g, '\\$&'); };
+                var m;
+                try { m = new RegExp('^' + proposed.split(PLACEHOLDER_ALL).map(esc2).join('([^\\s"\'<>]+?)') + '$').exec(current); } catch (e) { return null; }
                 if (!m) { return null; }
                 var i = 0;
                 return proposed.replace(PLACEHOLDER_ALL, function () { i++; return m[i]; });
+            }
+
+            // Puts the real text back where the proposal sends a text with such placeholders. The text around the
+            // placeholders has to match the current text from start to end, so the placeholders stand for what is
+            // really there; if the agent changed the text around them, null is returned and nothing is filled in.
+            // In custom CSS only the line with the placeholder has to be unchanged, so other rules can be added or edited.
+            function restoreInText(proposed, current, isCss) {
+                if (typeof current !== 'string') { return null; }
+                var want = proposed.split('\n');
+                var have = current.split('\n');
+                var out = want.length === have.length ? want.map(function (line, i) {
+                    return hasPlaceholder(line) ? restoreLine(line, have[i]) : (line === have[i] ? line : null);
+                }) : [null];
+                if (out.indexOf(null) < 0) { return out.join('\n'); }
+                return isCss ? restoreInCss(want, have) : null;
+            }
+
+            function restoreInCss(want, have) {
+                var used = {};
+                var out = want.map(function (line, i) {
+                    if (!hasPlaceholder(line)) { return line; }
+                    // A backslash at the end of the line above would make this line part of a text that starts there.
+                    if (i > 0 && /\\\r?$/.test(want[i - 1])) { return null; }
+                    var found = have.map(function (h) { return restoreLine(line, h); }).filter(function (x) { return x !== null; });
+                    var different = found.filter(function (x) { return x !== found[0]; }).length > 0;
+                    if (!different) { return found.length ? found[0] : null; }
+                    // The same line with different hidden values: only clear when every one of them is still there, in order.
+                    if (want.filter(function (x) { return x === line; }).length !== found.length) { return null; }
+                    var n = used['=' + line] || 0;
+                    used['=' + line] = n + 1;
+                    return found[n];
+                });
+                return out.indexOf(null) < 0 ? out.join('\n') : null;
             }
 
             // Puts the server's current value back wherever the proposal sends a redaction marker.
@@ -345,7 +391,7 @@
                     if (isMarker(proposed[k])) {
                         if (cur === undefined) { missing.push(here.slice(1)); } else { proposed[k] = cur; }
                     } else if (hasPlaceholder(proposed[k])) {
-                        var back = restoreInText(proposed[k], cur);
+                        var back = restoreInText(proposed[k], cur, here === '.CustomCss');
                         if (back === null) { missing.push(here.slice(1)); } else { proposed[k] = back; }
                     } else {
                         restoreSecrets(proposed[k], cur, here, missing);
@@ -367,7 +413,47 @@
                 return null;
             }
 
+            // One library's options. Jellyfin replaces the whole block, folder paths included, so what the proposal leaves
+            // out is filled in from the library as it is now (see mergeLibraryOptions).
+            function isLibraryOptions(p) {
+                return pick(p, 'Method') === 'POST' && /^\/Library\/VirtualFolders\/LibraryOptions\/?$/i.test(String(pick(p, 'Path')).split('?')[0]);
+            }
+
+            function sameId(a, b) {
+                var n = function (x) { return String(x || '').replace(/-/g, '').toLowerCase(); };
+                return n(a) !== '' && n(a) === n(b);
+            }
+
+            function fetchLibrary(p) {
+                var asked = null;
+                try { asked = JSON.parse(pick(p, 'Body')); } catch (e) { asked = null; }
+                return call('GET', '/Library/VirtualFolders').then(function (r) {
+                    var list = r.ok && Array.isArray(r.json) ? r.json : [];
+                    var lib = list.filter(function (x) { return sameId(pick(x, 'ItemId'), pick(asked, 'Id')); });
+                    var options = lib.length === 1 ? pick(lib[0], 'LibraryOptions') : null;
+                    var folders = pick(options, 'PathInfos');
+                    if (!options || !Array.isArray(folders) || !folders.length) { return null; }
+                    return { Id: pick(lib[0], 'ItemId'), LibraryOptions: options, LibraryName: pick(lib[0], 'Name') };
+                });
+            }
+
+            // The library's options as they are now, with only the proposal's values changed. The folder list always comes from
+            // the server. Anything unexpected throws, because sending an incomplete block would detach the library's folders.
+            function mergeLibraryOptions(proposed, current) {
+                if (!current) { throw new Error('This library and its folders couldn\'t be read, so its settings can\'t be changed safely. Nothing was sent.'); }
+                var asked = pick(proposed, 'LibraryOptions');
+                if (!asked || typeof asked !== 'object' || Array.isArray(asked)) { throw new Error('The proposal has no library options. Nothing was sent.'); }
+                var merged = JSON.parse(JSON.stringify(current.LibraryOptions));
+                Object.keys(asked).forEach(function (k) {
+                    if (k.toLowerCase() === 'pathinfos') { throw new Error('The proposal sends the library\'s folders. Those can\'t be changed this way. Nothing was sent.'); }
+                    var known = Object.keys(merged).filter(function (x) { return x.toLowerCase() === k.toLowerCase(); })[0];
+                    merged[known || k] = asked[k];
+                });
+                return { Id: current.Id, LibraryOptions: merged };
+            }
+
             function fetchCurrent(p) {
+                if (isLibraryOptions(p)) { return fetchLibrary(p); }
                 var target = currentFor(pick(p, 'Method'), pick(p, 'Path'));
                 if (!target) { return Promise.resolve(null); }
                 return call('GET', target.path).then(function (r) {
@@ -381,11 +467,49 @@
                 var raw = pick(p, 'Body') || '';
                 if (!raw) { return { body: '', proposed: null }; }
                 var proposed = JSON.parse(raw);
+                if (isLibraryOptions(p)) {
+                    var gaps = current ? restoreSecrets(proposed, current, '', []) : [];
+                    if (gaps.length) { throw new Error('The proposal sends hidden values that couldn\'t be matched to current settings: ' + gaps.join(', ')); }
+                    proposed = mergeLibraryOptions(proposed, current);
+                    return { body: JSON.stringify(proposed), proposed: proposed };
+                }
                 if (raw.indexOf('__REDACTED') >= 0 || PLACEHOLDER.test(raw)) {
                     var missing = restoreSecrets(proposed, current, '', []);
                     if (missing.length) { throw new Error('The proposal sends hidden values that couldn\'t be matched to current settings: ' + missing.join(', ')); }
                 }
                 return { body: JSON.stringify(proposed), proposed: proposed };
+            }
+
+            // For a long text such as custom CSS: only the lines that change, with their line numbers. Null when it isn't long.
+            function lineChanges(before, after) {
+                if (typeof before !== 'string' || typeof after !== 'string') { return null; }
+                var a = before.split('\n'), b = after.split('\n');
+                if (a.length < 15 && b.length < 15) { return null; }
+                var start = 0, endA = a.length, endB = b.length;
+                while (start < endA && start < endB && a[start] === b[start]) { start++; }
+                while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
+                var n = endA - start, m = endB - start;
+                if (n * m > 9000000) { return null; }
+                // Longest common run of lines, so that several separate edits each show on their own.
+                var w = m + 1, t = new Uint16Array((n + 1) * w), i, j;
+                for (i = n - 1; i >= 0; i--) {
+                    for (j = m - 1; j >= 0; j--) {
+                        t[i * w + j] = a[start + i] === b[start + j] ? t[(i + 1) * w + j + 1] + 1 : Math.max(t[(i + 1) * w + j], t[i * w + j + 1]);
+                    }
+                }
+                var out = [], removed = 0, added = 0, last = null;
+                var line = function (kind, no, text) {
+                    if (last !== null && last !== kind + (no - 1)) { out.push('<div class="aa-gap"></div>'); }
+                    last = kind + no;
+                    out.push('<div class="' + (kind === '+' ? 'aa-add' : 'aa-del') + '">' + kind + ' ' + no + '&nbsp; ' + esc(showHidden(text)) + '</div>');
+                };
+                i = 0; j = 0;
+                while (i < n || j < m) {
+                    if (i < n && j < m && a[start + i] === b[start + j]) { i++; j++; last = last === null ? null : 'x'; continue; }
+                    if (i < n && (j >= m || t[(i + 1) * w + j] >= t[i * w + j + 1])) { line('-', start + i + 1, a[start + i]); removed++; i++; }
+                    else { line('+', start + j + 1, b[start + j]); added++; j++; }
+                }
+                return '<div class="aa-meta">' + added + (added === 1 ? ' line' : ' lines') + ' added, ' + removed + ' removed. Everything else stays as it is.</div><div class="aa-cell aa-lines">' + out.join('') + '</div>';
             }
 
             function diffTable(current, proposed, rawProposed) {
@@ -396,6 +520,8 @@
                 var rows = keys.filter(function (k) { return JSON.stringify(a[k]) !== JSON.stringify(b[k]); }).map(function (k) {
                     var oldV = k in a ? JSON.stringify(a[k]) : '(not set)';
                     var newV = k in b ? JSON.stringify(b[k]) : '(removed)';
+                    var lines = lineChanges(a[k], b[k]);
+                    if (lines) { return '<tr><td>' + esc(showHidden(k)) + '</td><td colspan="2">' + lines + '</td></tr>'; }
                     return '<tr><td>' + esc(showHidden(k)) + '</td><td class="aa-old"><div class="aa-cell">' + esc(showHidden(oldV)) + '</div></td><td class="aa-new"><div class="aa-cell">' + esc(showHidden(newV)) + '</div></td></tr>';
                 });
                 var kept = Object.keys(hidden).filter(function (k) { return isMarker(hidden[k]); }).length;
@@ -408,6 +534,227 @@
                 }
                 if (!rows.length) { return '<div class="aa-meta">This doesn\'t change any current value.</div>' + note; }
                 return '<table class="aa-diff"><thead><tr><th>Setting</th><th>Now</th><th>After</th></tr></thead><tbody>' + rows.join('') + '</tbody></table>' + note;
+            }
+
+            // ---------------- Title refresh ----------------
+            // Work that the server does or watches itself, unlike proposals that run from this page.
+            function onServer(p) { return pick(p, 'Status') === 'Running' && !!(pick(p, 'Refresh') || pick(p, 'Job') || (pick(p, 'Settings') && pick(pick(p, 'Settings'), 'Keep'))); }
+
+            function refreshDetails(r) {
+                var ignore = pick(r, 'IgnoreErrorsFrom') || [];
+                return '<div class="aa-step"><div>Library: <b>' + esc(pick(r, 'Library')) + '</b></div>' +
+                    '<div>Refreshes ' + esc(pick(r, 'BatchSize')) + ' shows at a time, then waits ' + esc(pick(r, 'PauseSeconds')) + ' seconds.</div>' +
+                    '<div>Stops at <b>' + esc(when(pick(r, 'StopAtUtc'))) + '</b> (your time), or when a metadata site answers with an error' +
+                    (ignore.length ? ', except ' + ignore.map(esc).join(', ') : '') + '.</div></div>';
+            }
+
+            // Old and new values, for the administrator only; the agent never gets the old ones.
+            function loadSettingsPreview(id, card) {
+                var box = card.querySelector('.aa-settings');
+                var approve = card.querySelector('.aa-approve');
+                approve.disabled = true;
+                return api('GET', 'Proposals/' + id + '/Settings').then(function (r) {
+                    var rows = pick(r, 'Rows') || [];
+                    var problems = pick(r, 'Problems') || [];
+                    card.setAttribute('data-mark', pick(r, 'Mark'));
+                    var where = null;
+                    box.innerHTML = '<div class="aa-sec-h">What changes (only you see the current values)</div>' +
+                        '<table class="aa-diff"><thead><tr><th>Setting</th><th>Now</th><th>After</th></tr></thead><tbody>' + rows.map(function (x) {
+                            var head = pick(x, 'Where') === where ? '' : '<tr><td colspan="3"><b>' + esc(showHidden(pick(x, 'Where'))) + '</b></td></tr>';
+                            where = pick(x, 'Where');
+                            return head + '<tr><td>' + esc(showHidden(pick(x, 'Setting'))) + '</td><td class="aa-old"><div class="aa-cell">' + esc(showHidden(pick(x, 'Now'))) + '</div></td><td class="aa-new"><div class="aa-cell">' + esc(showHidden(pick(x, 'After'))) +
+                                (pick(x, 'Same') ? ' <span class="aa-meta">(already set)</span>' : '') + '</div></td></tr>' +
+                                (pick(x, 'Warning') ? '<tr><td colspan="3"><div class="aa-warnbox">' + esc(pick(x, 'Warning')) + '</div></td></tr>' : '');
+                        }).join('') + '</tbody></table>' +
+                        (problems.length ? '<div class="aa-warnbox"><b>This can\'t be approved yet.</b><ul>' + problems.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>'
+                            : '<div class="aa-meta">Everything else stays as it is. The server then checks that Jellyfin still works. If not, it puts the old values back by itself. You can also undo it later in History.</div>');
+                    approve.querySelector('span').textContent = 'Approve and change ' + rows.length + (rows.length === 1 ? ' setting' : ' settings');
+                    approve.disabled = !!problems.length || !rows.length;
+                }, function (e) { box.innerHTML = '<div class="aa-warnbox">The current values couldn\'t be loaded, so this can\'t be approved yet. ' + esc(e.message) + '</div>'; });
+            }
+
+            function settingValue(json) {
+                var v; try { v = JSON.parse(json); } catch (e) { return String(json); }
+                return typeof v === 'string' ? (v === '' ? '(empty)' : v) : (Array.isArray(v) && !v.length ? '(empty list)' : JSON.stringify(v));
+            }
+
+            function settingsHistory(p) {
+                var s = pick(p, 'Settings');
+                var checks = pick(s, 'Checks') || [];
+                var until = pick(s, 'UndoUntilUtc');
+                return '<ul>' + (pick(s, 'Items') || []).map(function (x) {
+                    return '<li>' + esc(pick(x, 'Target') || pick(x, 'Area')) + ': <b>' + esc(pick(x, 'Setting')) + '</b> → <code>' + esc(showHidden(settingValue(pick(x, 'Value')))) + '</code></li>';
+                }).join('') + '</ul>' +
+                    checkList(checks) +
+                    (pick(s, 'RestartNeeded') ? '<div class="aa-cautionbox">Jellyfin says it needs a restart for something to take effect.</div>' : '') +
+                    (pick(s, 'AdminDetail') ? '<details><summary>Details (only you see this)</summary><div class="aa-reason">' + esc(showHidden(pick(s, 'AdminDetail'))) + '</div></details>' : '') +
+                    (pick(s, 'UndoneUtc') ? '<div class="aa-meta">Undone ' + esc(when(pick(s, 'UndoneUtc'))) + ' by ' + esc(pick(s, 'UndoneBy')) + '.</div>'
+                        : pick(p, 'Status') === 'Done' && until && new Date(until) > new Date()
+                            ? '<div class="aa-btns"><button is="emby-button" type="button" class="raised emby-button aa-undo" data-id="' + esc(pick(p, 'Id')) + '"><span>Undo this change</span></button><span class="aa-meta">Possible until ' + esc(when(until)) + '</span></div><div class="aa-msg"></div>' : '');
+            }
+
+            // The shows are listed for the administrator only; the agent never gets them.
+            function loadShows(id, card) {
+                var box = card.querySelector('.aa-shows');
+                var approve = card.querySelector('.aa-approve');
+                approve.disabled = true;
+                api('GET', 'Proposals/' + id + '/Shows').then(function (list) {
+                    var open = list.filter(function (s) { return !pick(s, 'Locked'); });
+                    var locked = list.length - open.length;
+                    if (!open.length) { box.innerHTML = '<div class="aa-meta">No shows match' + (locked ? ', apart from ' + locked + ' locked' : '') + '.</div>'; return; }
+                    box.innerHTML = '<div class="aa-sec-h">Shows it will refresh (only you see this list)</div><div class="aa-meta">Untick any you don\'t want changed.' + (locked ? ' Locked shows are skipped (' + locked + ').' : '') + '</div>' +
+                        '<div class="aa-showlist">' + open.map(function (s) {
+                            return '<label><input type="checkbox" checked value="' + esc(pick(s, 'Id')) + '" /> ' + esc(showHidden(pick(s, 'Name'))) + ' <span class="aa-meta">' + esc(pick(s, 'Episodes')) + ' episodes</span></label>';
+                        }).join('') + '</div>';
+                    var count = function () {
+                        var n = tickedShows(card).length;
+                        approve.querySelector('span').textContent = 'Approve and refresh ' + n + (n === 1 ? ' show' : ' shows');
+                        approve.disabled = !n;
+                    };
+                    box.addEventListener('change', count);
+                    count();
+                }, function (e) { box.innerHTML = '<div class="aa-warnbox">The list of shows couldn\'t be loaded, so this can\'t be approved yet. ' + esc(e.message) + '</div>'; });
+            }
+
+            function tickedShows(card) {
+                return Array.prototype.slice.call(card.querySelectorAll('.aa-showlist input:checked')).map(function (x) { return x.value; });
+            }
+
+            function refreshCounts(r) {
+                var errors = pick(r, 'SiteErrors') || {};
+                return pick(r, 'Refreshed') + ' of ' + pick(r, 'Chosen') + ' shows refreshed. Titles not changed: ' + pick(r, 'SeriesStillEastAsian') + ' shows, ' + pick(r, 'EpisodesStillEastAsian') +
+                    ' episodes. Descriptions put back: ' + pick(r, 'DescriptionsPutBack') + '.' + Object.keys(errors).map(function (k) { return ' ' + k + ' errors: ' + errors[k] + '.'; }).join('');
+            }
+
+            var JOBS = { scanLibrary: 'Scan library', fillInLibrary: 'Fill in missing metadata in library', runTask: 'Run scheduled task' };
+
+            function jobDetails(j) {
+                var ignore = pick(j, 'IgnoreErrorsFrom') || [];
+                var kind = pick(j, 'Kind');
+                return '<div class="aa-step"><div>' + esc(JOBS[kind] || kind) + ': <b>' + esc(showHidden(pick(j, 'Target'))) + '</b></div>' +
+                    (kind === 'fillInLibrary' ? '<div>Looks up missing details and images. Nothing you already have is replaced.</div>' : '') +
+                    '<div>Runs for at most <b>' + esc(pick(j, 'MaxHours')) + (pick(j, 'MaxHours') === 1 ? ' hour' : ' hours') + '</b>' + (kind === 'fillInLibrary' ? ', and stops when a metadata site keeps answering with errors' +
+                    (ignore.length ? ', except ' + ignore.map(esc).join(', ') : '') : '') + '. You can stop it at any time.</div></div>' +
+                    (pick(j, 'Caution') ? '<div class="aa-cautionbox">' + esc(pick(j, 'Caution')) + '</div>' : '');
+            }
+
+            function checkList(checks) {
+                return checks.length ? '<div class="aa-sensbox"><div class="aa-sec-h">Checks afterwards</div><ul>' + checks.map(function (c) {
+                    var ok = pick(c, 'Passed');
+                    return '<li>' + (ok === true ? '✓ ' : ok === false ? '✗ ' : '– ') + esc(pick(c, 'Name')) + (ok == null ? ' (didn\'t work before either, so it says nothing)' : '') + '</li>';
+                }).join('') + '</ul></div>' : '';
+            }
+
+            function runningBody(p) {
+                var id = esc(pick(p, 'Id'));
+                var button = function (cls, text, main) { return '<button is="emby-button" type="button" class="raised emby-button ' + (main ? 'button-submit ' : '') + cls + '" data-id="' + id + '"><span>' + text + '</span></button>'; };
+                var r = pick(p, 'Refresh');
+                var j = pick(p, 'Job');
+                if (r) {
+                    return '<div class="aa-meta">Running on the server. You can close this page. Stops at ' + esc(when(pick(r, 'StopAtUtc'))) + '.</div>' +
+                        '<progress class="aa-runbar" max="' + esc(Math.max(1, pick(r, 'Chosen'))) + '" value="' + esc(pick(r, 'Refreshed')) + '"></progress><div class="aa-meta">' + esc(refreshCounts(r)) + '</div>' +
+                        '<div class="aa-btns">' + button('aa-stoprun', 'Stop') + '</div>';
+                }
+                if (j) {
+                    var errors = pick(j, 'SiteErrors') || {};
+                    return '<div class="aa-meta">' + esc(JOBS[pick(j, 'Kind')]) + ' <b>' + esc(showHidden(pick(j, 'Target'))) + '</b>. Running on the server. You can close this page. Stops at ' + esc(when(pick(j, 'StopAtUtc'))) + ' at the latest.</div>' +
+                        '<progress class="aa-runbar" max="100" value="' + esc(pick(j, 'Percent')) + '"></progress><div class="aa-meta">' + esc(pick(j, 'Percent')) + '%' +
+                        (pick(j, 'Total') ? ', ' + esc(pick(j, 'Done')) + ' of ' + esc(pick(j, 'Total')) + ' items' : '') + Object.keys(errors).map(function (k) { return '. ' + esc(k) + ' errors: ' + esc(errors[k]); }).join('') + '</div>' +
+                        '<div class="aa-btns">' + button('aa-stoprun', 'Stop') + '</div>';
+                }
+                var s = pick(p, 'Settings');
+                if (pick(s, 'Keep') === 'restart') {
+                    return '<div class="aa-cautionbox"><b>Saved, but not in use yet.</b> Restart Jellyfin to use the new network settings. Then open this page again and press Keep within 5 minutes. ' +
+                        'If you can\'t reach it, do nothing: the old settings come back and Jellyfin restarts by itself. If you changed the port, open the Dashboard at the new one.</div>' +
+                        '<div class="aa-btns">' + button('aa-keeprestart', 'Restart Jellyfin now', true) + button('aa-keepundo', 'Undo') + '</div>';
+                }
+                return '<div class="aa-cautionbox"><b>Do you still reach Jellyfin the way you need to?</b> Check it from your other devices too, then press Keep. Otherwise the old settings come back by themselves in <b class="aa-countdown" data-until="' + esc(pick(s, 'KeepUntilUtc')) + '"></b>.' +
+                    (pick(s, 'KeepRestarts') ? ' Jellyfin restarts when that happens.' : '') + '</div>' +
+                    '<div class="aa-btns">' + button('aa-keep', 'Keep', true) + button('aa-keepundo', 'Undo now') + '</div>';
+            }
+
+            function countDown() {
+                all('.aa-countdown').forEach(function (el) {
+                    var left = Math.max(0, Math.round((new Date(el.getAttribute('data-until')) - new Date()) / 1000));
+                    el.textContent = Math.floor(left / 60) + ':' + ('0' + left % 60).slice(-2);
+                });
+            }
+
+            var runningTimer = null;
+            var countTimer = null;
+            function renderRunning() {
+                clearTimeout(runningTimer);
+                clearInterval(countTimer);
+                var list = state.proposals.filter(onServer);
+                $('RunningList').innerHTML = list.map(function (p) {
+                    return '<div class="aa-card"><h3>' + esc(showHidden(pick(p, 'Title'))) + '</h3>' + runningBody(p) + '<div class="aa-msg"></div></div>';
+                }).join('');
+                countDown();
+                if (all('.aa-countdown').length) { countTimer = setInterval(function () { if (page.isConnected) { countDown(); } else { clearInterval(countTimer); } }, 1000); }
+                if (list.length) { runningTimer = setTimeout(pollRunning, 5000); }
+            }
+
+            function restartWarningSeconds() {
+                return ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+                    return Math.max(0, Math.min(300, c && typeof c.RestartWarningSeconds === 'number' ? c.RestartWarningSeconds : 30));
+                });
+            }
+
+            // The Restart When Idle plugin makes restarts wait until nobody is streaming. Then nobody needs a warning from here.
+            var HELD = 'Waiting for Restart When Idle: Jellyfin restarts once nobody has been streaming for a minute. To restart sooner, open Dashboard → Restart When Idle.';
+            function restartIsHeld() {
+                return call('GET', '/Plugins/acec5daf9f9c442da8b0b2ed75a30a9d/Configuration').then(function (r) {
+                    return call('GET', '/RestartWhenIdle').then(function (s) { return r.ok && s.ok && !!r.json && pick(r.json, 'HoldRestarts') !== false; });
+                }).catch(function () { return false; });
+            }
+
+            $('RunningList').addEventListener('click', function (ev) {
+                var b = ev.target.closest('button[data-id]');
+                if (!b) { return; }
+                var path = 'Proposals/' + b.getAttribute('data-id') + '/';
+                var card = b.closest('.aa-card');
+                var msg = card.querySelector('.aa-msg');
+                var tell = function (t) { msg.textContent = t; msg.className = 'aa-msg'; };
+                var buttons = Array.prototype.slice.call(card.querySelectorAll('button'));
+                buttons.forEach(function (x) { x.disabled = true; });
+                // The card must not be redrawn while this runs, or its message and buttons would come back.
+                clearTimeout(runningTimer);
+                var done;
+                if (b.classList.contains('aa-stoprun')) {
+                    tell('Stopping…');
+                    done = api('POST', path + 'Stop').then(function () { return wait(2000); });
+                } else if (b.classList.contains('aa-keep')) {
+                    done = api('POST', path + 'Keep').then(function () { tell('Kept.'); return wait(1000); });
+                } else if (b.classList.contains('aa-keepundo')) {
+                    tell('Putting the old settings back…');
+                    done = api('POST', path + 'Undo').then(function () { return wait(4000); });
+                } else {
+                    var held = false;
+                    done = restartIsHeld().then(function (h) { held = h; return h ? 0 : restartWarningSeconds(); }).then(function (sec) { return warnBeforeRestart(sec, tell); })
+                        .then(function () { return call('POST', '/System/Restart'); })
+                        .then(function (r) {
+                            if (!r.ok) { throw new Error('Jellyfin answered ' + r.status + '.'); }
+                            if (held) { tell(HELD + ' The 5 minutes to press Keep start after that restart.'); return wait(15000); }
+                            tell('Restarting Jellyfin. If this page doesn\'t come back, open the Dashboard at the new address and press Keep there.');
+                            return wait(6000);
+                        })
+                        .then(function () { return reportWhenBack(function () { return api('GET', 'Overview'); }, function () { tell('Waiting for Jellyfin to come back. If you changed the port, open the Dashboard at the new one and press Keep there.'); }); });
+                }
+                done.then(load, function (e) {
+                    msg.textContent = e.message; msg.className = 'aa-msg aa-err';
+                    buttons.forEach(function (x) { x.disabled = false; });
+                    runningTimer = setTimeout(pollRunning, 5000);
+                });
+            });
+
+            // Only this card is redrawn while it runs, so ticks and notes on other cards stay as they are.
+            function pollRunning() {
+                if (!page.isConnected || page.classList.contains('hide')) { return; }
+                api('GET', 'Proposals').then(function (list) {
+                    state.proposals = list || [];
+                    renderRunning();
+                    if (!$('HistoryList').querySelector('.aa-sharetext')) { renderHistory(); }
+                }, function () { runningTimer = setTimeout(pollRunning, 15000); });
             }
 
             // ---------------- Waiting ----------------
@@ -452,7 +799,18 @@
                         html += '<div class="aa-sensbox"><div class="aa-sec-h">What the agent gets back</div><ul>' + (pick(p, 'Receives') || []).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') +
                             '</ul><div class="aa-meta">Only the checks below and the values listed under them (with hidden values still hidden). You see exactly what was sent in History after the run.</div></div>';
                     }
-                    var steps = stepsOf(p);
+                    var refresh = pick(p, 'Refresh');
+                    if (refresh) {
+                        html += refreshDetails(refresh) + '<div class="aa-warnbox">' + esc(pick(p, 'Warning')) + '</div><div class="aa-shows"><div class="aa-meta">Finding the shows…</div></div>';
+                    }
+                    var settings = pick(p, 'Settings');
+                    if (settings) { html += '<div class="aa-settings"><div class="aa-meta">Loading the current values…</div></div>'; }
+                    var job = pick(p, 'Job');
+                    if (job) { html += jobDetails(job); }
+                    if (settings && (pick(settings, 'Items') || []).some(function (x) { return pick(x, 'Area') === 'network'; })) {
+                        html += '<div class="aa-warnbox"><b>A wrong network setting can lock you out.</b> After this is approved, press Keep on this page within 5 minutes. If you don\'t, the old settings come back by themselves.</div>';
+                    }
+                    var steps = refresh || settings || job ? [] : stepsOf(p);
                     steps.forEach(function (st, i) {
                         html += '<div class="aa-step">' +
                             (steps.length > 1 ? '<div class="aa-sec-h">Step ' + (i + 1) + ' of ' + steps.length + '</div><div class="aa-reason">' + esc(pick(st, 'Description')) + '</div>' : '') +
@@ -474,7 +832,11 @@
                 card.innerHTML = html;
                 var msg = card.querySelector('.aa-msg');
 
-                if (!isScope) {
+                if (pick(p, 'Refresh')) {
+                    loadShows(id, card);
+                } else if (pick(p, 'Settings')) {
+                    loadSettingsPreview(id, card);
+                } else if (!isScope && !pick(p, 'Job')) {
                     if (!pick(p, 'IsTest')) { stepsOf(p).forEach(function (st, i) { previewStep(st, card.querySelector('.aa-preview[data-step="' + i + '"]')); }); }
                     var watching = card.querySelector('.aa-watching');
                     if (watching) {
@@ -488,18 +850,29 @@
 
                 card.querySelector('.aa-approve').addEventListener('click', function () {
                     var note = card.querySelector('.aa-note').value;
+                    all('.aa-approve').forEach(function (b) { b.setAttribute('data-was', b.disabled ? '1' : ''); });
                     all('.aa-approve, .aa-reject').forEach(function (b) { b.disabled = true; });
-                    msg.textContent = isScope ? 'Allowing…' : 'Running…'; msg.className = 'aa-msg';
-                    var done = isScope
+                    msg.textContent = isScope ? 'Allowing…' : (pick(p, 'Settings') ? 'Changing and checking. This takes up to a minute…' : 'Running…'); msg.className = 'aa-msg';
+                    var done = pick(p, 'Refresh')
+                        ? api('POST', 'Proposals/' + id + '/Approve', { Note: note, Shows: tickedShows(card) }).then(function () { return 'Started. It runs on the server, so you can close this page.'; })
+                        : pick(p, 'Job')
+                        ? api('POST', 'Proposals/' + id + '/Approve', { Note: note }).then(function () { return 'Started. It runs on the server, so you can close this page.'; })
+                        : pick(p, 'Settings')
+                        ? api('POST', 'Proposals/' + id + '/Approve', { Note: note, Mark: card.getAttribute('data-mark') }).then(function (r) {
+                            if (pick(r, 'Status') !== 'Done' && !onServer(r)) { throw new Error(pick(r, 'Result')); }
+                            return pick(r, 'Result');
+                        })
+                        : isScope
                         ? api('POST', 'Proposals/' + id + '/Approve', { Hours: card.querySelector('.aa-hours') ? parseInt(card.querySelector('.aa-hours').value, 10) : 0, Note: note })
-                        : run(id, note, function (t) { msg.textContent = t; msg.className = 'aa-msg'; });
+                        : run(id, note, function (t) { msg.textContent = t; msg.className = 'aa-msg'; }, pick(p, 'IsTest') ? function (i, n) { showBar(card, i, n); } : null);
                     done.then(function (text) {
                         msg.textContent = typeof text === 'string' ? text : 'Allowed.'; msg.className = 'aa-msg aa-ok';
                         setTimeout(load, 1200);
                     }, function (e) {
+                        all('.aa-runbar, .aa-barlabel').forEach(function (b) { b.remove(); });
                         msg.textContent = e.message; msg.className = 'aa-msg aa-err';
                         setTimeout(load, 2500);
-                    }).finally(function () { all('.aa-approve, .aa-reject').forEach(function (b) { b.disabled = false; }); });
+                    }).finally(function () { all('.aa-reject').forEach(function (b) { b.disabled = false; }); all('.aa-approve').forEach(function (b) { b.disabled = b.getAttribute('data-was') === '1'; }); });
                 });
 
                 card.querySelector('.aa-reject').addEventListener('click', function () {
@@ -508,6 +881,27 @@
                     });
                 });
                 return card;
+            }
+
+            // A progress bar on a running test: filled as each step finishes.
+            function showBar(card, done, total) {
+                var bar = card.querySelector('progress.aa-runbar');
+                if (!bar) {
+                    bar = document.createElement('progress');
+                    bar.className = 'aa-runbar';
+                    card.querySelector('.aa-msg').insertAdjacentElement('beforebegin', bar);
+                }
+                bar.max = total;
+                // A step that is running counts as half done, so the bar never looks stuck at the start.
+                bar.value = done >= total ? total : done + 0.5;
+                bar.title = done >= total ? 'Finished' : 'Running step ' + (done + 1) + ' of ' + total;
+                var label = card.querySelector('.aa-barlabel');
+                if (!label) {
+                    label = document.createElement('div');
+                    label.className = 'aa-meta aa-barlabel';
+                    bar.insertAdjacentElement('afterend', label);
+                }
+                label.textContent = done >= total ? 'Test finished (' + total + ' of ' + total + ' steps).' : 'Running step ' + (done + 1) + ' of ' + total + '…';
             }
 
             function section(label, text) {
@@ -530,7 +924,7 @@
                     out += '<div class="aa-sec-h">Checks (yes or no answers)</div><ul>' + checks.map(function (c) { return '<li>' + esc(describeCheck(c)) + '</li>'; }).join('') + '</ul>';
                 }
                 if (returns.length) {
-                    out += '<div class="aa-sec-h">Values sent back</div><ul>' + returns.map(function (r) { return '<li>' + esc(r) + '</li>'; }).join('') + '</ul>';
+                    out += '<div class="aa-sec-h">Values sent back</div><ul>' + returns.map(function (r) { return '<li>' + esc(r || 'the answer code') + '</li>'; }).join('') + '</ul>';
                 }
                 return out;
             }
@@ -538,7 +932,7 @@
             function describeCheck(c) {
                 var v = pick(c, 'Value');
                 var what = pick(c, 'Path') || 'the status';
-                return what + ({ exists: ' is present', missing: ' is missing', equals: ' equals "' + v + '"', notEquals: ' is not "' + v + '"', min: ' is at least ' + v, max: ' is at most ' + v,
+                return (what === 'the status' ? 'the answer code' : what) + ({ exists: ' is present', missing: ' is missing', equals: ' equals "' + v + '"', notEquals: ' is not "' + v + '"', min: ' is at least ' + v, max: ' is at most ' + v,
                     contains: ' contains "' + v + '"', notContains: ' does not contain "' + v + '"' }[pick(c, 'Op')] || '');
             }
 
@@ -558,10 +952,15 @@
                 var raw = pick(st, 'Body') || '';
                 fetchCurrent(st).then(function (current) {
                     var out = '';
-                    if (raw && current !== null) {
+                    var library = isLibraryOptions(st);
+                    if (raw && (current !== null || library)) {
                         try {
                             var prepared = prepareBody(st, current);
-                            out = diffTable(current, prepared.proposed, JSON.parse(raw));
+                            if (library) {
+                                out = '<div class="aa-meta">Library: <b>' + esc(showHidden(current.LibraryName)) + '</b>. Every option not listed here stays as it is, and so do its folders (' + pick(current.LibraryOptions, 'PathInfos').length + ').</div>';
+                                current = { Id: current.Id, LibraryOptions: current.LibraryOptions };
+                            }
+                            out += diffTable(current, prepared.proposed, JSON.parse(raw));
                         } catch (e) {
                             out = '<div class="aa-warnbox">' + esc(e.message) + '</div>';
                         }
@@ -569,11 +968,11 @@
                     if (raw) {
                         var pretty = raw;
                         try { pretty = JSON.stringify(JSON.parse(raw), null, 2); } catch (e) { }
-                        out += '<details' + (current === null || /^Runs new code/.test(pick(st, 'Warning') || '') ? ' open' : '') + '><summary>Body sent</summary><pre class="aa-json">' + esc(showHidden(pretty)) + '</pre></details>';
+                        out += '<details' + (current === null || /^Runs new code/.test(pick(st, 'Warning') || '') ? ' open' : '') + '><summary>' + (library ? 'What the agent sent' : 'Body sent') + '</summary><pre class="aa-json">' + esc(showHidden(pretty)) + '</pre></details>';
                         var shown = raw;
                         try { shown = JSON.stringify(prepareBody(st, current).proposed); } catch (e) { shown = raw; }
                         if (PLACEHOLDER.test(shown)) {
-                            out += '<div class="aa-cautionbox">The body contains a blanked-out value (such as [redacted-host]) inside some text. Approving would save that placeholder text, because the text around it doesn\'t match what is saved now. Ask for the hosts, paths or usernames scope if the agent needs to edit text that holds such values.</div>';
+                            out += '<div class="aa-cautionbox">The body contains a blanked-out value (such as [redacted-host]) inside a text that was changed, so the saved text can\'t be put back and this can\'t be approved. The agent has to send the line it is on unchanged (in custom CSS) or the whole text unchanged (anywhere else), or it needs the hosts, paths or usernames scope to edit that text.</div>';
                         }
                     } else {
                         out += '<div class="aa-meta">No body.</div>';
@@ -637,12 +1036,14 @@
                 return attempt();
             }
 
-            function run(id, note, progress) {
+            function run(id, note, progress, onStep) {
                 progress = progress || function () {};
+                onStep = onStep || function () {};
                 return api('POST', 'Proposals/' + id + '/Approve', { Note: note }).then(function (p) {
                     var steps = stepsOf(p);
                     var results = [];
                     var restarted = false;
+                    var heldNote = '';
                     function report(status, body) {
                         var send = function () { return api('POST', 'Proposals/' + id + '/Result', { Status: status, Body: body, Steps: results }); };
                         return restarted ? reportWhenBack(send, progress) : send();
@@ -652,19 +1053,20 @@
                         return report(status, m).then(function () { throw new Error(m); });
                     }
                     function next(i) {
+                        onStep(i, steps.length);
                         if (i >= steps.length) {
                             var last = results[results.length - 1];
-                            return report(last.Status, pick(p, 'IsTest') ? '' : (steps.length > 1 ? 'All ' + steps.length + ' steps done.' : last.Body)).then(function () {
-                                return pick(p, 'IsTest') ? 'Test done. What was sent back is in History.' : 'Done (' + (steps.length > 1 ? steps.length + ' steps' : last.Status) + ').';
+                            return report(last.Status, pick(p, 'IsTest') ? '' : (steps.length > 1 ? 'All ' + steps.length + ' steps done.' + (heldNote && ' ' + heldNote) : heldNote || last.Body)).then(function () {
+                                return pick(p, 'IsTest') ? 'Test done. What was sent back is in History.' : 'Done (' + (steps.length > 1 ? steps.length + ' steps' : last.Status) + ').' + (heldNote && ' ' + heldNote);
                             });
                         }
                         var st = steps[i];
                         var label = steps.length > 1 ? 'Step ' + (i + 1) + ': ' : '';
                         var before = isRestart(st)
-                            ? ApiClient.getPluginConfiguration(pluginId).then(function (c) {
-                                var sec = c && typeof c.RestartWarningSeconds === 'number' ? c.RestartWarningSeconds : 30;
-                                return warnBeforeRestart(Math.max(0, Math.min(300, sec)), progress);
-                            }).then(function () { progress('Restarting Jellyfin…'); restarted = true; })
+                            ? restartIsHeld().then(function (h) {
+                                if (h) { heldNote = HELD; return null; }
+                                return restartWarningSeconds().then(function (sec) { return warnBeforeRestart(sec, progress); }).then(function () { progress('Restarting Jellyfin…'); restarted = true; });
+                            })
                             : Promise.resolve();
                         return before.then(function () { return fetchCurrent(st); }).then(function (current) {
                             var prepared;
@@ -673,7 +1075,13 @@
                                 return fail(label, e.message, 0);
                             }
                             return call(pick(st, 'Method'), pick(st, 'Path'), prepared.body).then(function (r) {
-                                results.push({ Status: r.status, Body: (r.text || '').slice(0, pick(p, 'IsTest') ? 2000000 : 4000) });
+                                if (pick(p, 'IsTest')) {
+                                    // An error answer is a result of the test, not a reason to stop it.
+                                    var large = (r.text || '').length > 2000000;
+                                    results.push({ Status: r.status, Body: large ? '' : r.text, TooLarge: large });
+                                    return next(i + 1);
+                                }
+                                results.push({ Status: r.status, Body: (r.text || '').slice(0, 4000) });
                                 if (!r.ok) { return fail(label, 'Jellyfin answered ' + r.status + (r.text ? ': ' + r.text.slice(0, 300) : ''), r.status); }
                                 return next(i + 1);
                             }, function (err) {
@@ -758,13 +1166,16 @@
 
             // ---------------- History ----------------
             function renderHistory() {
-                var list = state.proposals.filter(function (p) { return pick(p, 'Status') !== 'Pending'; });
+                var list = state.proposals.filter(function (p) { return pick(p, 'Status') !== 'Pending' && !onServer(p); });
                 var box = $('HistoryList');
                 if (!list.length) { box.innerHTML = '<div class="aa-empty">No decided proposals yet.</div>'; return; }
                 box.innerHTML = list.map(function (p) {
                     var st = pick(p, 'Status');
                     var isScope = pick(p, 'Kind') === 'Scope';
-                    var detail = isScope ? '' : stepsOf(p).map(function (st, i, arr) {
+                    var detail = isScope ? '' : (pick(p, 'Settings') ? settingsHistory(p) : '') +
+                        (pick(p, 'Job') ? '<div>' + esc(JOBS[pick(pick(p, 'Job'), 'Kind')]) + ': <b>' + esc(showHidden(pick(pick(p, 'Job'), 'Target'))) + '</b></div>' + checkList(pick(pick(p, 'Job'), 'Checks') || []) : '') +
+                        (pick(p, 'AdminDetail') ? '<details' + (pick(p, 'Kind') === 'Check' ? ' open' : '') + '><summary>Details (only you see this)</summary><div class="aa-reason">' + esc(showHidden(pick(p, 'AdminDetail'))) + '</div></details>' : '') +
+                        (pick(p, 'Refresh') || pick(p, 'Settings') || pick(p, 'Job') || pick(p, 'Kind') === 'Check' ? [] : stepsOf(p)).map(function (st, i, arr) {
                         var rs = pick(st, 'ResultStatus');
                         return '<div class="aa-call"><b>' + esc(pick(st, 'Method')) + '</b>' + esc(pick(st, 'Path')) +
                             (arr.length > 1 ? ' <span class="aa-meta">· step ' + (i + 1) + (rs != null ? ', answer ' + esc(rs) : ', not run') + '</span>' : '') + '</div>';
@@ -787,9 +1198,45 @@
                         (pick(p, 'ResultStatus') != null ? ' · answer ' + esc(pick(p, 'ResultStatus')) : '') + '</div>' + detail +
                         (pick(p, 'Note') ? '<div class="aa-reason">Note: ' + esc(pick(p, 'Note')) + '</div>' : '') +
                         (pick(p, 'Reason') ? '<details><summary>Reason given</summary><div class="aa-reason">' + esc(pick(p, 'Reason')) + '</div></details>' : '') +
-                        (result ? '<details><summary>Result</summary><pre class="aa-json">' + esc(showHidden(result)) + '</pre></details>' : '') + '</div>';
+                        (result ? (pick(p, 'Kind') === 'Check' || pick(p, 'Job') ? '<div class="aa-reason">' + esc(showHidden(result)) + '</div>' : '<details><summary>Result</summary><pre class="aa-json">' + esc(showHidden(result)) + '</pre></details>') : '') +
+                        (pick(p, 'Shared') ? '<div class="aa-sensbox"><div class="aa-sec-h">Shared with the agent</div><div class="aa-reason">' + esc(showHidden(pick(p, 'Shared'))) + '</div></div>' : '') +
+                        (!isScope && (st === 'Done' || st === 'Failed') ? '<div class="aa-btns"><button is="emby-button" type="button" class="raised emby-button aa-share" data-id="' + esc(pick(p, 'Id')) + '"><span>' + (pick(p, 'Shared') ? 'Change what is shared' : 'Share details with the agent') + '</span></button></div><div class="aa-sharebox"></div>' : '') + '</div>';
                 }).join('');
             }
+
+            // The administrator reads and edits the exact text before the agent can get it.
+            function openShare(b) {
+                var id = b.getAttribute('data-id');
+                var box = b.closest('.aa-card').querySelector('.aa-sharebox');
+                b.disabled = true;
+                api('GET', 'Proposals/' + id + '/Share').then(function (r) {
+                    box.innerHTML = '<div class="aa-field"><label>The agent gets exactly this text</label><textarea class="aa-sharetext" maxlength="8000" rows="8"></textarea>' +
+                        '<div class="fieldDescription">Remove anything you don\'t want to send. Passwords, keys, addresses and user names were hidden for you, but names of media, plugins and folders can still be in it. Save it empty to share nothing.</div></div>' +
+                        '<div class="aa-btns"><button is="emby-button" type="button" class="raised button-submit emby-button aa-sharesend"><span>Share this text</span></button>' +
+                        '<button is="emby-button" type="button" class="raised emby-button aa-sharecancel"><span>Cancel</span></button></div><div class="aa-msg"></div>';
+                    box.querySelector('textarea').value = showHidden(pick(r, 'Text') || '');
+                    box.querySelector('.aa-sharecancel').addEventListener('click', function () { box.innerHTML = ''; b.disabled = false; });
+                    box.querySelector('.aa-sharesend').addEventListener('click', function () {
+                        api('POST', 'Proposals/' + id + '/Share', { Note: box.querySelector('textarea').value }).then(load, function (e) {
+                            var m = box.querySelector('.aa-msg'); m.textContent = e.message; m.className = 'aa-msg aa-err';
+                        });
+                    });
+                }, function (e) { b.disabled = false; box.innerHTML = '<div class="aa-msg aa-err">' + esc(e.message) + '</div>'; });
+            }
+
+            $('HistoryList').addEventListener('click', function (ev) {
+                var share = ev.target.closest('.aa-share');
+                if (share) { openShare(share); return; }
+                var b = ev.target.closest('.aa-undo');
+                if (!b) { return; }
+                var msg = b.closest('.aa-card').querySelector('.aa-msg');
+                b.disabled = true;
+                msg.textContent = 'Putting the old values back…'; msg.className = 'aa-msg';
+                api('POST', 'Proposals/' + b.getAttribute('data-id') + '/Undo').then(function () {
+                    msg.textContent = 'Undone.'; msg.className = 'aa-msg aa-ok';
+                    setTimeout(load, 1200);
+                }, function (e) { b.disabled = false; msg.textContent = e.message; msg.className = 'aa-msg aa-err'; });
+            });
 
             $('ClearHistoryBtn').addEventListener('click', function () {
                 if (!window.confirm('Remove all decided proposals from the history? The audit log keeps its record.')) { return; }
@@ -820,6 +1267,7 @@
                         var s = scopeLabel(k);
                         return '<span class="aa-pill' + (s.sensitive ? ' aa-sens' : '') + '">' + esc(s.label) + (scopes[k] ? ' until ' + esc(when(scopes[k])) : '') + '</span>';
                     }).join('') || '<span class="aa-meta">Nothing</span>';
+                    if (pick(t, 'HideAll')) { chips = '<span class="aa-pill">Hides everything</span>'; }
                     var nets = pick(t, 'AllowedNetworks') || [];
                     var card = document.createElement('div');
                     card.className = 'aa-card';
@@ -896,6 +1344,8 @@
                 $('TokDaysHelp').textContent = (t ? 'Leave empty to keep ' + when(pick(t, 'ExpiresUtc')) + '. ' : '') + 'At most ' + state.maxDays + ' days.';
                 $('TokRpm').value = t ? pick(t, 'RequestsPerMinute') || 0 : 0;
                 $('TokPropose').checked = t ? !!pick(t, 'CanPropose') : true;
+                $('TokHide').checked = t ? !!pick(t, 'HideAll') : true;
+                $('TokReads').style.display = $('TokHide').checked ? 'none' : '';
                 $('TokNets').value = t ? (pick(t, 'AllowedNetworks') || []).join('\n') : '';
                 var granted = t ? pick(t, 'Scopes') || {} : null;
                 $('TokScopes').innerHTML = state.scopes.map(function (s) {
@@ -919,6 +1369,7 @@
                 $('TokenForm').scrollIntoView({ behavior: 'smooth', block: 'start' });
             }
 
+            $('TokHide').addEventListener('change', function () { $('TokReads').style.display = $('TokHide').checked ? 'none' : ''; });
             $('NewTokenBtn').addEventListener('click', function () { openForm(null); });
             $('TokCancelBtn').addEventListener('click', function () { $('TokenForm').style.display = 'none'; editing = null; });
 
@@ -933,6 +1384,7 @@
                     Days: days ? parseInt(days, 10) : null,
                     Scopes: scopes,
                     CanPropose: $('TokPropose').checked,
+                    HideAll: $('TokHide').checked,
                     AllowedNetworks: $('TokNets').value.split(/[\s,]+/).filter(Boolean),
                     RequestsPerMinute: parseInt($('TokRpm').value || '0', 10)
                 };

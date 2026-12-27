@@ -20,6 +20,12 @@ public class AgentToken
 
     public bool CanPropose { get; set; } = true;
 
+    /// <summary>
+    /// The agent reads nothing about the server, whatever scopes are set: it can name what to change and gets outcomes and
+    /// counts back.
+    /// </summary>
+    public bool HideAll { get; set; }
+
     /// <summary>Scope key -> thread it was granted for. Closing that thread ends the grant.</summary>
     public Dictionary<string, Guid> ScopeThreads { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -49,7 +55,7 @@ public class AgentToken
 
     public bool HasScope(string scope)
     {
-        if (!Scopes.TryGetValue(scope, out var until))
+        if (HideAll || !Scopes.TryGetValue(scope, out var until))
         {
             return false;
         }
@@ -66,6 +72,9 @@ public enum ProposalKind
 
     /// <summary>A request to be allowed a read scope.</summary>
     Scope,
+
+    /// <summary>The outcome of a ready-made check. It only read, so it was never waiting for approval.</summary>
+    Check,
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -119,6 +128,21 @@ public class Proposal
 
     /// <summary>For a test: in plain words, what will be sent back to the agent.</summary>
     public List<string> Receives { get; set; } = new();
+
+    /// <summary>Set for a title refresh, which has no API calls: the server finds the shows and refreshes them.</summary>
+    public TitleRefresh? Refresh { get; set; }
+
+    /// <summary>Set for a settings change, which has no API calls: the server changes the settings, checks them and can undo it.</summary>
+    public SettingsChange? Settings { get; set; }
+
+    /// <summary>Set for a scan, a metadata fill-in or a scheduled task, which the server runs.</summary>
+    public LongJob? Job { get; set; }
+
+    /// <summary>What was found or went wrong, by name. Only the administrator sees this.</summary>
+    public string? AdminDetail { get; set; }
+
+    /// <summary>What the administrator chose to share with the agent.</summary>
+    public string? Shared { get; set; }
 
     public IReadOnlyList<ProposalStep> AllSteps() =>
         Steps.Count > 0 ? Steps : new[] { new ProposalStep { Description = Description, Method = Method, Path = Path, Body = Body, Warning = Warning, ResultStatus = ResultStatus, Result = Result } };
@@ -207,6 +231,137 @@ public class ThreadUpdate
     public string From { get; set; } = string.Empty;
 
     public string Text { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// A refresh of the shows in one library whose titles are in Japanese, Chinese or Korean characters. The agent reads all of
+/// this, so it holds counts only: no titles, item ids or paths.
+/// </summary>
+public class TitleRefresh
+{
+    public Guid LibraryId { get; set; }
+
+    public string Library { get; set; } = string.Empty;
+
+    /// <summary>No show is started after this, and one that is still being refreshed is stopped.</summary>
+    public DateTime StopAtUtc { get; set; }
+
+    public int BatchSize { get; set; }
+
+    public int PauseSeconds { get; set; }
+
+    /// <summary>Metadata sites whose errors are only counted. An error from any other site ends the run.</summary>
+    public List<string> IgnoreErrorsFrom { get; set; } = new();
+
+    // ---- Counts, filled in while it runs ----
+    public int Matched { get; set; }
+
+    public int Locked { get; set; }
+
+    public int Chosen { get; set; }
+
+    public int Refreshed { get; set; }
+
+    public int SeriesStillEastAsian { get; set; }
+
+    public int EpisodesStillEastAsian { get; set; }
+
+    public int EpisodesWithoutDescription { get; set; }
+
+    public int DescriptionsPutBack { get; set; }
+
+    public Dictionary<string, int> SiteErrors { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+/// <summary>Settings to change by name. The agent wrote these values; the current ones are never kept here.</summary>
+public class SettingsChange
+{
+    public List<SettingItem> Items { get; set; } = new();
+
+    /// <summary>What was checked after the change. The agent gets these.</summary>
+    public List<CheckLine> Checks { get; set; } = new();
+
+    /// <summary>What went wrong, in detail. Only the administrator sees this.</summary>
+    public string? AdminDetail { get; set; }
+
+    public bool RestartNeeded { get; set; }
+
+    /// <summary>The Undo button works until then. Null when there is nothing to undo.</summary>
+    public DateTime? UndoUntilUtc { get; set; }
+
+    public DateTime? UndoneUtc { get; set; }
+
+    public string? UndoneBy { get; set; }
+
+    // ---- Network changes, which are undone unless the administrator presses Keep ----
+
+    /// <summary>Null when Keep isn't needed or was decided. Otherwise <see cref="KeepAfterRestart"/> or <see cref="KeepNow"/>.</summary>
+    public string? Keep { get; set; }
+
+    public DateTime? KeepUntilUtc { get; set; }
+
+    /// <summary>The new values only count after a restart, so putting the old ones back takes one too.</summary>
+    public bool KeepRestarts { get; set; }
+
+    public const string KeepAfterRestart = "restart";
+
+    public const string KeepNow = "now";
+}
+
+public class SettingItem
+{
+    /// <summary>server, a section such as encoding, library or plugin.</summary>
+    public string Area { get; set; } = string.Empty;
+
+    /// <summary>The library's or plugin's name.</summary>
+    public string? Target { get; set; }
+
+    public Guid? TargetId { get; set; }
+
+    public string Setting { get; set; } = string.Empty;
+
+    /// <summary>The new value, as JSON.</summary>
+    public string Value { get; set; } = "null";
+
+    public string? Warning { get; set; }
+}
+
+/// <summary>Long work on the server. The agent reads this, so it holds what it asked for and counts only.</summary>
+public class LongJob
+{
+    /// <summary>One of the names in <see cref="Services.JobRunner"/>.</summary>
+    public string Kind { get; set; } = string.Empty;
+
+    /// <summary>The library's or task's name.</summary>
+    public string Target { get; set; } = string.Empty;
+
+    public string TargetId { get; set; } = string.Empty;
+
+    public string? Caution { get; set; }
+
+    public DateTime StopAtUtc { get; set; }
+
+    public int MaxHours { get; set; }
+
+    public List<string> IgnoreErrorsFrom { get; set; } = new();
+
+    public double Percent { get; set; }
+
+    public int Done { get; set; }
+
+    public int Total { get; set; }
+
+    public Dictionary<string, int> SiteErrors { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public List<CheckLine> Checks { get; set; } = new();
+}
+
+public class CheckLine
+{
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>Null when it couldn't be checked.</summary>
+    public bool? Passed { get; set; }
 }
 
 public class ProposalStep

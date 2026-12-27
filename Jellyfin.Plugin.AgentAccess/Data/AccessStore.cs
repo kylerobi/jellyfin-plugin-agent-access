@@ -28,6 +28,20 @@ public class AccessStore
         Directory.CreateDirectory(DataFolder);
         _path = Path.Combine(DataFolder, "access.json");
         _state = Load();
+        // A title refresh runs inside Jellyfin, so one that was still running ended with the last shutdown.
+        foreach (var p in _state.Proposals.Where(p => p.Refresh is not null && p.Status == ProposalStatus.Running))
+        {
+            p.Status = ProposalStatus.Failed;
+            p.FinishedUtc = DateTime.UtcNow;
+            p.Result = "Stopped: Jellyfin was restarted. " + Services.TitleRefresher.Summary(p.Refresh!);
+        }
+
+        foreach (var p in _state.Proposals.Where(p => p.Job is not null && p.Status == ProposalStatus.Running))
+        {
+            p.Status = ProposalStatus.Failed;
+            p.FinishedUtc = DateTime.UtcNow;
+            p.Result = "Stopped: Jellyfin was restarted." + Services.JobRunner.Counts(p.Job!);
+        }
     }
 
     public string DataFolder { get; }
@@ -217,6 +231,40 @@ public class AccessStore
                 .ToHashSet();
             _state.Proposals.RemoveAll(x => old.Contains(x.Id));
             Save();
+        }
+    }
+
+    /// <summary>Keeps a check's outcome, in place of the same token's last one of that kind, unless that one was shared.</summary>
+    public void AddCheck(Proposal p)
+    {
+        lock (_lock)
+        {
+            var last = _state.Proposals.FirstOrDefault(x => x.Kind == ProposalKind.Check && x.TokenId == p.TokenId && x.Title == p.Title && x.Shared is null);
+            if (last is not null)
+            {
+                // The same id, so that one the agent already has keeps working.
+                p.Id = last.Id;
+                _state.Proposals.Remove(last);
+            }
+        }
+
+        AddProposal(p);
+    }
+
+    /// <summary>Changes a finished proposal without changing its state. Null when there is no such one.</summary>
+    public Proposal? Annotate(Guid id, Action<Proposal> change)
+    {
+        lock (_lock)
+        {
+            var p = _state.Proposals.FirstOrDefault(x => x.Id == id && x.Status is not (ProposalStatus.Pending or ProposalStatus.Running));
+            if (p is null)
+            {
+                return null;
+            }
+
+            change(p);
+            Save();
+            return Clone(p);
         }
     }
 

@@ -80,6 +80,13 @@ public static partial class ChangePolicy
             return "Path contains characters that aren't allowed. Percent-encoding may only stand for letters, digits, spaces and - _ . ~.";
         }
 
+        // Doubled slashes could slip a path past the blocked prefixes below, so they're never allowed (only %2F could
+        // produce one and that is refused above).
+        if (bare.Contains("//", StringComparison.Ordinal) || decoded.Contains("//", StringComparison.Ordinal))
+        {
+            return "Path must not contain // (two slashes in a row).";
+        }
+
         if (path.Contains('#') || path.Contains('\\') || path.Any(char.IsControl))
         {
             return "Path contains characters that aren't allowed.";
@@ -235,7 +242,72 @@ public static partial class ChangePolicy
             return "Disables a user account, locking that person out.";
         }
 
+        if (IsLibraryOptions(path) && ValuesOf(Parse(body), "Enabled").Any(v => !IsTrue(v)))
+        {
+            return "Turns a library off. Its items disappear from Jellyfin.";
+        }
+
         return null;
+    }
+
+    public const string LibraryOptionsPath = "/Library/VirtualFolders/LibraryOptions";
+
+    public static bool IsLibraryOptions(string path) =>
+        Normalise(Split(path).Path).Equals(LibraryOptionsPath, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Checks a change to one library's options and returns the body to store, or why it's refused. Jellyfin replaces the
+    /// whole block, so the page fills in everything the agent leaves out, folder paths included. The agent sends only what
+    /// it wants to change and never the folders.
+    /// </summary>
+    public static (string? Refusal, string Body) LibraryOptions(string method, string path, string body)
+    {
+        if (method != "POST" || Split(path).Query.Length > 0)
+        {
+            return ($"Change library options with POST {LibraryOptionsPath} and no query.", body);
+        }
+
+        const string Shape = "Send {\"Id\": \"<the library's ItemId from GET /AgentAccess/Api/Libraries>\", \"LibraryOptions\": { only the options to change }}.";
+        var known = typeof(MediaBrowser.Model.Configuration.LibraryOptions).GetProperties().Select(x => x.Name).ToList();
+        try
+        {
+            if (Parse(body) is not JsonObject root || root.Count != 2
+                || root.FirstOrDefault(x => x.Key.Equals("Id", StringComparison.OrdinalIgnoreCase)).Value is not JsonValue idValue
+                || !idValue.TryGetValue<string>(out var idText) || !Guid.TryParse(idText, out var id)
+                || root.FirstOrDefault(x => x.Key.Equals("LibraryOptions", StringComparison.OrdinalIgnoreCase)).Value is not JsonObject asked || asked.Count == 0)
+            {
+                return (Shape, body);
+            }
+
+            var options = new JsonObject();
+            foreach (var (key, value) in asked)
+            {
+                var name = known.FirstOrDefault(x => x.Equals(key, StringComparison.OrdinalIgnoreCase));
+                if (name is null)
+                {
+                    return ($"\"{Services.Text.Clean(key, 60)}\" isn't a library option.", body);
+                }
+
+                if (name == "PathInfos")
+                {
+                    return ("Leave PathInfos out: a library's folders can't be changed this way. They're kept as they are.", body);
+                }
+
+                if (options.ContainsKey(name))
+                {
+                    return ($"{name} is there twice.", body);
+                }
+
+                options[name] = value?.DeepClone();
+            }
+
+            return (null, new JsonObject { ["Id"] = id.ToString("N"), ["LibraryOptions"] = options }.ToJsonString());
+        }
+        catch (ArgumentException)
+        {
+            // The same name twice in the JSON.
+            return (Shape, body);
+        }
     }
 
     /// <summary>True for POST /System/Restart.</summary>
@@ -250,6 +322,16 @@ public static partial class ChangePolicy
     public static string? Warn(string method, string path)
     {
         var normal = Normalise(Split(path).Path);
+        if (IsLibraryOptions(path))
+        {
+            return "Changes one library's settings. Its folders and media stay as they are.";
+        }
+
+        if (Regex.IsMatch(normal, @"(?i)^/Items/[^/]+/Refresh$"))
+        {
+            return RefreshWarning(Split(path).Query);
+        }
+
         if (normal.StartsWith("/users", StringComparison.OrdinalIgnoreCase))
         {
             return "Changes a user account or its permissions. Check it doesn't make anyone an administrator or give access you don't expect.";
@@ -333,6 +415,75 @@ public static partial class ChangePolicy
         var p = Uri.UnescapeDataString(path);
         return p.Contains(id.ToString("D"), StringComparison.OrdinalIgnoreCase) || p.Contains(id.ToString("N"), StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>True when the path belongs to a plugin that keeps people's addresses (its own API or its settings).</summary>
+    public static bool TouchesPersonalDataPlugin(string path)
+    {
+        var p = Normalise(Split(path).Path);
+        return PersonalDataPlugins.Any(x => p.StartsWith(x.ApiPrefix, StringComparison.OrdinalIgnoreCase) || MentionsGuid(path, x.Id));
+    }
+
+    /// <summary>
+    /// A warning when a user's policy sets how that person signs in or resets a password, or when a library is given a
+    /// folder. Both go on the approval card in red; null for anything else.
+    /// </summary>
+    public static string? Sensitive(string method, string path, string body)
+    {
+        var (bare, query) = Split(path);
+        var normal = Normalise(bare);
+        if (Regex.IsMatch(normal, @"(?i)^/Users/[^/]+/Policy$")
+            && (ValuesOf(Parse(body), "AuthenticationProviderId").Any() || ValuesOf(Parse(body), "PasswordResetProviderId").Any()))
+        {
+            return "Sets how this person signs in or resets their password (authentication provider). A wrong or hostile value can lock them out or hand sign-in to another plugin. Only approve it if you know the provider.";
+        }
+
+        if (method == "DELETE" || !normal.StartsWith("/Library/VirtualFolders", StringComparison.OrdinalIgnoreCase) || IsLibraryOptions(path))
+        {
+            return null;
+        }
+
+        var folders = new List<string>();
+        foreach (var key in new[] { "paths", "path" })
+        {
+            if (Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(query).TryGetValue(key, out var v))
+            {
+                folders.AddRange(v.SelectMany(x => (x ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries)));
+            }
+        }
+
+        folders.AddRange(ValuesOf(Parse(body), "Path").Select(x => x?.ToString() ?? string.Empty));
+        folders = folders.Where(x => x.Length > 0).Distinct().ToList();
+        if (folders.Count == 0)
+        {
+            return null;
+        }
+
+        var system = folders.Any(f => Regex.IsMatch(f.Replace('\\', '/').TrimEnd('/'), @"(?i)^(/|/etc|/root|/home|/var|/usr|/proc|/sys|/boot|/bin|/sbin|/opt|/run|[A-Za-z]:|[A-Za-z]:/Windows|[A-Za-z]:/Users)(/.*)?$") && !Regex.IsMatch(f, @"(?i)^/(mnt|media|data|srv|home/[^/]+/(media|videos|movies|tv))/"));
+        return "Gives a library this folder: " + string.Join(", ", folders.Take(5).Select(f => "\"" + Text.Clean(f, 200) + "\""))
+            + ". Everyone who can see that library will see every media file in it." + (system ? " This looks like a system folder, not a media folder." : string.Empty);
+    }
+
+    /// <summary>What a metadata refresh would throw away, or null when it only fills in what is missing.</summary>
+    private static string? RefreshWarning(string query)
+    {
+        var asked = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(query);
+        // Any value but a plain "false" counts, so an odd spelling can't hide it.
+        bool On(string key) => asked.TryGetValue(key, out var v) && v.Any(x => !string.Equals(x?.Trim(), "false", StringComparison.OrdinalIgnoreCase));
+        var parts = new List<string>();
+        if (On("replaceAllMetadata"))
+        {
+            parts.Add(ReplacesMetadata);
+        }
+
+        if (On("replaceAllImages"))
+        {
+            parts.Add("Replaces all images: posters and backgrounds you chose yourself are lost.");
+        }
+
+        return parts.Count == 0 ? null : string.Join(" ", parts) + " This can't be undone.";
+    }
+
+    public const string ReplacesMetadata = "Replaces all metadata: tags, titles and other details you edited by hand are removed unless the metadata sites supply them. If those sites are down, descriptions can be lost. Locked items are skipped.";
 
     public static (string Path, string Query) Split(string path)
     {
