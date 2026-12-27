@@ -642,6 +642,7 @@ public class AgentApiController : ControllerBase
                     : codeRisk is not null ? "Runs new code or grants full control: " + codeRisk + " Read the whole body below before approving."
                     : harm is not null ? "Destructive: " + harm
                     : resetRisk is not null ? resetRisk
+                    : ChangePolicy.Sensitive(method, path, json) is { } sensitive ? sensitive
                     : ChangePolicy.Warn(method, path),
             });
         }

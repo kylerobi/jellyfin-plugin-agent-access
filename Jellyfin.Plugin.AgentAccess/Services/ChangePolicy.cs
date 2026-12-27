@@ -80,6 +80,13 @@ public static partial class ChangePolicy
             return "Path contains characters that aren't allowed. Percent-encoding may only stand for letters, digits, spaces and - _ . ~.";
         }
 
+        // Doubled slashes could slip a path past the blocked prefixes below, so they're never allowed (only %2F could
+        // produce one and that is refused above).
+        if (bare.Contains("//", StringComparison.Ordinal) || decoded.Contains("//", StringComparison.Ordinal))
+        {
+            return "Path must not contain // (two slashes in a row).";
+        }
+
         if (path.Contains('#') || path.Contains('\\') || path.Any(char.IsControl))
         {
             return "Path contains characters that aren't allowed.";
@@ -414,6 +421,46 @@ public static partial class ChangePolicy
     {
         var p = Normalise(Split(path).Path);
         return PersonalDataPlugins.Any(x => p.StartsWith(x.ApiPrefix, StringComparison.OrdinalIgnoreCase) || MentionsGuid(path, x.Id));
+    }
+
+    /// <summary>
+    /// A warning when a user's policy sets how that person signs in or resets a password, or when a library is given a
+    /// folder. Both go on the approval card in red; null for anything else.
+    /// </summary>
+    public static string? Sensitive(string method, string path, string body)
+    {
+        var (bare, query) = Split(path);
+        var normal = Normalise(bare);
+        if (Regex.IsMatch(normal, @"(?i)^/Users/[^/]+/Policy$")
+            && (ValuesOf(Parse(body), "AuthenticationProviderId").Any() || ValuesOf(Parse(body), "PasswordResetProviderId").Any()))
+        {
+            return "Sets how this person signs in or resets their password (authentication provider). A wrong or hostile value can lock them out or hand sign-in to another plugin. Only approve it if you know the provider.";
+        }
+
+        if (method == "DELETE" || !normal.StartsWith("/Library/VirtualFolders", StringComparison.OrdinalIgnoreCase) || IsLibraryOptions(path))
+        {
+            return null;
+        }
+
+        var folders = new List<string>();
+        foreach (var key in new[] { "paths", "path" })
+        {
+            if (Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(query).TryGetValue(key, out var v))
+            {
+                folders.AddRange(v.SelectMany(x => (x ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries)));
+            }
+        }
+
+        folders.AddRange(ValuesOf(Parse(body), "Path").Select(x => x?.ToString() ?? string.Empty));
+        folders = folders.Where(x => x.Length > 0).Distinct().ToList();
+        if (folders.Count == 0)
+        {
+            return null;
+        }
+
+        var system = folders.Any(f => Regex.IsMatch(f.Replace('\\', '/').TrimEnd('/'), @"(?i)^(/|/etc|/root|/home|/var|/usr|/proc|/sys|/boot|/bin|/sbin|/opt|/run|[A-Za-z]:|[A-Za-z]:/Windows|[A-Za-z]:/Users)(/.*)?$") && !Regex.IsMatch(f, @"(?i)^/(mnt|media|data|srv|home/[^/]+/(media|videos|movies|tv))/"));
+        return "Gives a library this folder: " + string.Join(", ", folders.Take(5).Select(f => "\"" + Text.Clean(f, 200) + "\""))
+            + ". Everyone who can see that library will see every media file in it." + (system ? " This looks like a system folder, not a media folder." : string.Empty);
     }
 
     /// <summary>What a metadata refresh would throw away, or null when it only fills in what is missing.</summary>

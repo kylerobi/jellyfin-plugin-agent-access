@@ -661,6 +661,14 @@ public class ServerReader
             return "Calls a plugin that adds scripts, styles or pages to the web client. What it saves runs in every user's browser.";
         }
 
+        // Running "Update plugins" installs whatever is newer in the plugin repositories, so it counts as a code change.
+        var run = global::System.Text.RegularExpressions.Regex.Match(p, @"(?i)^/ScheduledTasks/Running/([0-9a-f\-]{32,36})$");
+        if (run.Success && method == "POST"
+            && _tasks.ScheduledTasks.FirstOrDefault(x => string.Equals(x.Id, run.Groups[1].Value.Replace("-", string.Empty, StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase))?.ScheduledTask.Key == "PluginUpdates")
+        {
+            return "Updates every plugin that has a newer version. Plugins run with full control of the server.";
+        }
+
         var node = ChangePolicy.Parse(body);
         var m = PluginPath.Match(p);
         if (m.Success && Guid.TryParse(m.Groups[1].Value, out var id) && method != "DELETE")
