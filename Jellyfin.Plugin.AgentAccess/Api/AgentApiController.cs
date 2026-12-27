@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
+using Jellyfin.Plugin.AgentAccess.Configuration;
 using Jellyfin.Plugin.AgentAccess.Data;
 using Jellyfin.Plugin.AgentAccess.Services;
 using Microsoft.AspNetCore.Authorization;
@@ -103,6 +104,7 @@ public class AgentApiController : ControllerBase
             "Several calls in one proposal: replace method/path/body with \"steps\": [ { \"description\": \"...\", \"method\": \"POST\", \"path\": \"...\", \"body\": { ... } }, ... ] (at most 10). They run in order and stop at the first failure.",
             "POST /AgentAccess/Api/ScopeRequests  { \"scope\": \"logs\", \"reason\": \"...\", \"hours\": 1 }",
             "POST /AgentAccess/Api/ScopeRequests  { \"pluginId\": \"<id or name>\", \"reason\": \"...\" }  — asks the administrator to tick one plugin as readable (applies to every token with the config scope; takes effect at once, no restart or new token).",
+            "To test something without exposing the answers: POST /AgentAccess/Api/Proposals { \"test\": true, \"title\", \"description\", \"reason\", \"sensitiveInfo\": [...], \"receives\": [\"what you will get back, in plain words\"], \"steps\": [ { \"description\": \"...\", \"method\": \"GET\", \"path\": \"/Plugins\", \"checks\": [ { \"path\": \"length\", \"op\": \"min\", \"value\": \"1\" } ], \"returns\": [ \"[0].Version\" ] } ] }. GET steps only. Checks: exists, missing, equals, notEquals, min, max, contains, notContains on a path into the JSON answer (Items[0].Name, Plugins.length; empty path = HTTP status). You get only PASS/FAIL lines and the returned values (redacted), read with GET /Proposals/{id}.",
             "GET /AgentAccess/Api/Proposals, GET /AgentAccess/Api/Proposals/{id}, DELETE /AgentAccess/Api/Proposals/{id} (cancel while pending)",
             "Threads group one piece of work: POST /AgentAccess/Api/Threads { \"title\": \"...\", \"goal\": \"...\" }; then pass \"threadId\" in proposals and scope requests; POST /Threads/{id}/Updates { \"text\": \"...\" } to keep the administrator informed (their replies show in GET /Threads/{id}); POST /Threads/{id}/Close { \"text\": \"summary\" } when done. A scope granted for a thread ends when the thread closes.",
         },
@@ -323,6 +325,16 @@ public class AgentApiController : ControllerBase
             return BadRequest(AgentError.Make("invalid_request", "At most 10 steps in one proposal."));
         }
 
+        if (body.Test == true)
+        {
+            return ProposeTest(t, config, from, body, asked, thread);
+        }
+
+        if (asked.Any(x => (x.Checks?.Count ?? 0) > 0 || (x.Returns?.Count ?? 0) > 0) || body.Receives is { Count: > 0 })
+        {
+            return BadRequest(AgentError.Make("invalid_request", "checks, returns and receives only belong in a test. Add \"test\": true to make this a read-only test, or remove them."));
+        }
+
         var restartAt = asked.FindIndex(x => ChangePolicy.IsRestart((x.Method ?? string.Empty).Trim().ToUpperInvariant(), (x.Path ?? string.Empty).Trim()));
         if (restartAt >= 0 && restartAt != asked.Count - 1)
         {
@@ -478,6 +490,92 @@ public class AgentApiController : ControllerBase
         _store.AddProposal(p);
         var what = steps.Count > 1 ? $"{steps.Count} steps" : $"{p.Method} {ChangePolicy.Split(p.Path).Path}";
         _audit.Add(t.Name, t.Id, "propose", $"{what}: {p.Title}", "info", from);
+        return Ok(ForAgent(p));
+    }
+
+    /// <summary>
+    /// A test: read-only steps (GET) that the administrator approves like any proposal. The answers never reach the agent;
+    /// only the outcome of each check and the values it asked for come back, redacted.
+    /// </summary>
+    private IActionResult ProposeTest(AgentToken t, PluginConfiguration config, string? from, ProposalBody body, List<StepBody> asked, AgentThread? thread)
+    {
+        var receives = (body.Receives ?? new List<string>()).Select(x => Clip(x, 300)).Where(x => x.Length > 0).Take(20).ToList();
+        if (receives.Count == 0)
+        {
+            return BadRequest(AgentError.Make("invalid_request", "A test needs \"receives\": a list, in plain words, of what you will get back (for example \"whether the Account Requests plugin is active\" or \"how many errors are in today's log\"). The administrator sees it on the card."));
+        }
+
+        var steps = new List<ProposalStep>();
+        for (var i = 0; i < asked.Count; i++)
+        {
+            var a = asked[i];
+            var label = asked.Count > 1 ? $"Step {i + 1}: " : string.Empty;
+            var path = (a.Path ?? string.Empty).Trim();
+            if (asked.Count > 1 && string.IsNullOrWhiteSpace(a.Description))
+            {
+                return BadRequest(AgentError.Make("invalid_request", $"{label}give each step a description of what it asks Jellyfin and why."));
+            }
+
+            if (a.Body is { ValueKind: not JsonValueKind.Undefined and not JsonValueKind.Null })
+            {
+                return BadRequest(AgentError.Make("invalid_request", label + "a test step is a GET and has no body."));
+            }
+
+            var refusal = TestRunner.RefuseStep((a.Method ?? string.Empty).Trim(), path, config.ExtraBlockedPaths);
+            if (refusal is null)
+            {
+                var checks = (a.Checks ?? new List<CheckBody>()).Select(c => new TestCheck { Path = (c.Path ?? string.Empty).Trim(), Op = (c.Op ?? string.Empty).Trim(), Value = c.Value is null ? null : Clip(c.Value, 200) }).ToList();
+                var returns = (a.Returns ?? new List<string>()).Select(x => (x ?? string.Empty).Trim()).ToList();
+                refusal = TestRunner.RefuseQuestions(checks, returns);
+                if (refusal is null)
+                {
+                    steps.Add(new ProposalStep
+                    {
+                        Description = Clip(asked.Count > 1 ? a.Description : body.Description, 2000),
+                        Method = "GET",
+                        Path = path,
+                        Checks = checks,
+                        Returns = returns,
+                    });
+                    continue;
+                }
+            }
+
+            _audit.Add(t.Name, t.Id, "propose", $"test GET {path}: refused ({refusal})", "denied", from);
+            return BadRequest(AgentError.Make("test_refused", label + refusal, null, new { step = i + 1, path }));
+        }
+
+        if (_store.PendingCount(t.Id) >= Math.Max(1, config.MaxPendingPerToken))
+        {
+            return StatusCode(429, AgentError.Make("too_many", "Too many proposals are waiting. Wait for the administrator, or cancel some."));
+        }
+
+        var noticed = new List<string> { "Test: only reads. Nothing on the server is changed, and the full answers are not sent to the agent." };
+        if (new[] { body.Title, body.Description, body.Reason }.Concat(body.SensitiveInfo ?? new List<string>()).Concat(receives).Any(Text.HadHidden))
+        {
+            noticed.Add("The agent's text contained invisible or direction-changing characters. They were removed, so what you see is what it says.");
+        }
+
+        var p = new Proposal
+        {
+            Kind = ProposalKind.Change,
+            IsTest = true,
+            ThreadId = thread?.Id,
+            TokenId = t.Id,
+            TokenName = t.Name,
+            Title = Clip(body.Title, 200),
+            Description = Clip(body.Description, 4000),
+            Reason = Clip(body.Reason, 4000),
+            SensitiveInfo = (body.SensitiveInfo ?? new List<string>()).Select(x => Clip(x, 300)).Where(x => x.Length > 0).Take(20).ToList(),
+            Receives = receives,
+            Noticed = noticed,
+            Steps = steps,
+            Method = "GET",
+            Path = steps[0].Path,
+            ExpiresUtc = DateTime.UtcNow.AddHours(Math.Clamp(config.ProposalExpiryHours, 1, 24 * 30)),
+        };
+        _store.AddProposal(p);
+        _audit.Add(t.Name, t.Id, "propose", $"test, {steps.Count} step(s): {p.Title}", "info", from);
         return Ok(ForAgent(p));
     }
 
@@ -746,7 +844,9 @@ public class AgentApiController : ControllerBase
         p.SensitiveInfo,
         p.Method,
         p.Path,
-        Steps = p.Kind == ProposalKind.Change ? p.AllSteps().Select(x => new { x.Description, x.Method, x.Path, x.ResultStatus, x.Result }) : null,
+        p.IsTest,
+        Receives = p.IsTest ? p.Receives : null,
+        Steps = p.Kind == ProposalKind.Change ? p.AllSteps().Select(x => new { x.Description, x.Method, x.Path, x.ResultStatus, x.Result, Checks = p.IsTest ? x.Checks : null, Returns = p.IsTest ? x.Returns : null, CheckResults = p.IsTest ? x.CheckResults : null, Returned = p.IsTest ? x.Returned : null }) : null,
         p.Scope,
         p.Hours,
         p.CreatedUtc,
@@ -783,6 +883,12 @@ public class AgentApiController : ControllerBase
 
         public List<StepBody>? Steps { get; set; }
 
+        /// <summary>True for a read-only test (GET steps with checks and returns).</summary>
+        public bool? Test { get; set; }
+
+        /// <summary>For a test: what will be sent back, in plain words.</summary>
+        public List<string>? Receives { get; set; }
+
         public Guid? ThreadId { get; set; }
 
         public string? Method { get; set; }
@@ -801,6 +907,21 @@ public class AgentApiController : ControllerBase
         public string? Path { get; set; }
 
         public JsonElement? Body { get; set; }
+
+        /// <summary>Test steps only: yes/no questions about the answer.</summary>
+        public List<CheckBody>? Checks { get; set; }
+
+        /// <summary>Test steps only: JSON paths whose values are sent back (redacted).</summary>
+        public List<string>? Returns { get; set; }
+    }
+
+    public class CheckBody
+    {
+        public string? Path { get; set; }
+
+        public string? Op { get; set; }
+
+        public string? Value { get; set; }
     }
 
     public class ThreadBody

@@ -38,6 +38,7 @@
                 #AgentAccessPage .aa-sensbox ul { margin: .2em 0 .2em 1.2em; padding: 0; }
                 #AgentAccessPage .aa-step { margin: .8em 0; padding-left: .8em; border-left: 3px solid rgba(255,255,255,.15); }
                 #AgentAccessPage .aa-cautionbox { margin: .6em 0; padding: .5em .8em; border-radius: var(--aa-round); background: rgba(224,160,48,.12); border: 1px solid var(--aa-warn); }
+                #AgentAccessPage .aa-okbox { margin: .6em 0; padding: .5em .8em; border-radius: var(--aa-round); background: rgba(60,170,110,.12); border: 1px solid rgba(60,170,110,.6); }
                 #AgentAccessPage .aa-call { font-family: monospace; padding: .4em .7em; border-radius: var(--aa-round); background: rgba(0,0,0,.35); overflow-wrap: anywhere; }
                 #AgentAccessPage .aa-call b { color: var(--aa-accent); margin-right: .5em; }
                 #AgentAccessPage pre.aa-json { max-height: 22em; overflow: auto; margin: .5em 0; padding: .6em .8em; border-radius: var(--aa-round); background: rgba(0,0,0,.35); font-size: .85em; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -442,14 +443,22 @@
                             return '<option value="' + o[0] + '"' + (o[0] === h ? ' selected' : '') + '>Allow for ' + o[1] + '</option>';
                         }).join('') + '</select></div>';
                 } else {
+                    var isTest = !!pick(p, 'IsTest');
+                    if (isTest) {
+                        html += '<div class="aa-okbox"><b>Test: it only reads.</b> Nothing on the server is changed, and the full answers are not sent to the agent.</div>';
+                    }
                     html += sensitiveBox(p);
+                    if (isTest) {
+                        html += '<div class="aa-sensbox"><div class="aa-sec-h">What the agent gets back</div><ul>' + (pick(p, 'Receives') || []).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') +
+                            '</ul><div class="aa-meta">Only the checks below and the values listed under them (with hidden values still hidden). You see exactly what was sent in History after the run.</div></div>';
+                    }
                     var steps = stepsOf(p);
                     steps.forEach(function (st, i) {
                         html += '<div class="aa-step">' +
                             (steps.length > 1 ? '<div class="aa-sec-h">Step ' + (i + 1) + ' of ' + steps.length + '</div><div class="aa-reason">' + esc(pick(st, 'Description')) + '</div>' : '') +
                             (pick(st, 'Warning') ? '<div class="aa-warnbox">' + esc(pick(st, 'Warning')) + '</div>' : '') +
                             '<div class="aa-call"><b>' + esc(pick(st, 'Method')) + '</b>' + esc(showHidden(pick(st, 'Path'))) + '</div>' +
-                            '<div class="aa-preview" data-step="' + i + '"><div class="aa-meta">Loading the current values…</div></div></div>';
+                            (isTest ? testQuestions(st) : '<div class="aa-preview" data-step="' + i + '"><div class="aa-meta">Loading the current values…</div></div>') + '</div>';
                     });
                     if (steps.some(isRestart)) {
                         html += '<div class="aa-warnbox"><b>Jellyfin will restart when you approve this.</b> Playback stops for everyone and the server is unavailable for about a minute. ' +
@@ -458,7 +467,7 @@
                     if (steps.length > 1) { html += '<div class="aa-meta">Steps run in this order and stop at the first one that fails. Each step is checked against the settings as they are when it runs.</div>'; }
                 }
                 html += '<div class="aa-btns">' +
-                    '<button is="emby-button" type="button" class="raised button-submit emby-button aa-approve"><span>' + (isScope ? 'Allow' : (!isScope && stepsOf(p).some(isRestart) ? 'Approve and restart Jellyfin' : 'Approve and run')) + '</span></button>' +
+                    '<button is="emby-button" type="button" class="raised button-submit emby-button aa-approve"><span>' + (isScope ? 'Allow' : (pick(p, 'IsTest') ? 'Approve and run test' : (stepsOf(p).some(isRestart) ? 'Approve and restart Jellyfin' : 'Approve and run'))) + '</span></button>' +
                     '<input type="text" class="aa-note" maxlength="500" placeholder="Note for the token (optional)" />' +
                     '<button is="emby-button" type="button" class="raised emby-button aa-reject"><span>Reject</span></button></div>' +
                     '<div class="aa-msg"></div>';
@@ -466,7 +475,7 @@
                 var msg = card.querySelector('.aa-msg');
 
                 if (!isScope) {
-                    stepsOf(p).forEach(function (st, i) { previewStep(st, card.querySelector('.aa-preview[data-step="' + i + '"]')); });
+                    if (!pick(p, 'IsTest')) { stepsOf(p).forEach(function (st, i) { previewStep(st, card.querySelector('.aa-preview[data-step="' + i + '"]')); }); }
                     var watching = card.querySelector('.aa-watching');
                     if (watching) {
                         activeSessions().then(function (s) {
@@ -510,6 +519,27 @@
                 var s = pick(p, 'Steps');
                 if (s && s.length) { return s; }
                 return [{ Description: pick(p, 'Description'), Method: pick(p, 'Method'), Path: pick(p, 'Path'), Body: pick(p, 'Body'), Warning: pick(p, 'Warning'), ResultStatus: pick(p, 'ResultStatus'), Result: pick(p, 'Result') }];
+            }
+
+            // The questions of a test step in words, as asked by the agent.
+            function testQuestions(st) {
+                var checks = pick(st, 'Checks') || [];
+                var returns = pick(st, 'Returns') || [];
+                var out = '';
+                if (checks.length) {
+                    out += '<div class="aa-sec-h">Checks (yes or no answers)</div><ul>' + checks.map(function (c) { return '<li>' + esc(describeCheck(c)) + '</li>'; }).join('') + '</ul>';
+                }
+                if (returns.length) {
+                    out += '<div class="aa-sec-h">Values sent back</div><ul>' + returns.map(function (r) { return '<li>' + esc(r) + '</li>'; }).join('') + '</ul>';
+                }
+                return out;
+            }
+
+            function describeCheck(c) {
+                var v = pick(c, 'Value');
+                var what = pick(c, 'Path') || 'the status';
+                return what + ({ exists: ' is present', missing: ' is missing', equals: ' equals "' + v + '"', notEquals: ' is not "' + v + '"', min: ' is at least ' + v, max: ' is at most ' + v,
+                    contains: ' contains "' + v + '"', notContains: ' does not contain "' + v + '"' }[pick(c, 'Op')] || '');
             }
 
             function sensitiveBox(p) {
@@ -624,8 +654,8 @@
                     function next(i) {
                         if (i >= steps.length) {
                             var last = results[results.length - 1];
-                            return report(last.Status, steps.length > 1 ? 'All ' + steps.length + ' steps done.' : last.Body).then(function () {
-                                return 'Done (' + (steps.length > 1 ? steps.length + ' steps' : last.Status) + ').';
+                            return report(last.Status, pick(p, 'IsTest') ? '' : (steps.length > 1 ? 'All ' + steps.length + ' steps done.' : last.Body)).then(function () {
+                                return pick(p, 'IsTest') ? 'Test done. What was sent back is in History.' : 'Done (' + (steps.length > 1 ? steps.length + ' steps' : last.Status) + ').';
                             });
                         }
                         var st = steps[i];
@@ -643,7 +673,7 @@
                                 return fail(label, e.message, 0);
                             }
                             return call(pick(st, 'Method'), pick(st, 'Path'), prepared.body).then(function (r) {
-                                results.push({ Status: r.status, Body: (r.text || '').slice(0, 4000) });
+                                results.push({ Status: r.status, Body: (r.text || '').slice(0, pick(p, 'IsTest') ? 2000000 : 4000) });
                                 if (!r.ok) { return fail(label, 'Jellyfin answered ' + r.status + (r.text ? ': ' + r.text.slice(0, 300) : ''), r.status); }
                                 return next(i + 1);
                             }, function (err) {
@@ -741,6 +771,16 @@
                     }).join('') + (pick(p, 'Description') ? '<details><summary>What it ran</summary><div class="aa-reason">' + esc(pick(p, 'Description')) + '</div></details>' : '') +
                         ((pick(p, 'SensitiveInfo') || []).length ? '<details><summary>Sensitive information it needed</summary><div class="aa-reason">' + (pick(p, 'SensitiveInfo') || []).map(esc).join('<br>') + '</div></details>' : '');
                     var result = pick(p, 'Result');
+                    if (pick(p, 'IsTest') && pick(p, 'Status') !== 'Pending') {
+                        detail += '<div class="aa-sensbox"><div class="aa-sec-h">What was sent back to the agent</div>' + stepsOf(p).map(function (st, i, arr) {
+                            var cr = pick(st, 'CheckResults') || [];
+                            var rv = pick(st, 'Returned') || {};
+                            var keys = Object.keys(rv);
+                            if (!cr.length && !keys.length) { return ''; }
+                            return (arr.length > 1 ? '<div class="aa-meta">Step ' + (i + 1) + '</div>' : '') + '<ul>' + cr.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') +
+                                keys.map(function (k) { return '<li>' + esc(k) + ': <code>' + esc(showHidden(rv[k])) + '</code></li>'; }).join('') + '</ul>';
+                        }).join('') + '</div>';
+                    }
                     return '<div class="aa-card"><h3><span class="aa-pill ' + esc(st) + '">' + esc(st === 'Running' ? 'Approved, no result' : st) + '</span>' + esc(pick(p, 'Title')) + '</h3>' +
                         '<div class="aa-meta">Token <b>' + esc(pick(p, 'TokenName')) + '</b>' + threadTag(p) + ' · asked ' + esc(when(pick(p, 'CreatedUtc'))) +
                         (pick(p, 'DecidedUtc') ? ' · decided ' + esc(when(pick(p, 'DecidedUtc'))) : '') + (pick(p, 'DecidedBy') ? ' by ' + esc(pick(p, 'DecidedBy')) : '') +
