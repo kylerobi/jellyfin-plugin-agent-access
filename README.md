@@ -397,11 +397,12 @@ because it only has to name things:
 - It gets back the state, whether each check passed, and counts. It never gets what Jellyfin answered.
 - `GET /Settings` still lists the names, types and choices of settings, but not their values, and not which plugins,
   libraries or tasks you have.
-- It can't ask for scopes. If it is stuck, it says what it needs, and you decide whether to share it.
+- It can't ask for scopes. If it is stuck, it asks for the details of one check or proposal, and you decide what to share.
 
-**Share details with the agent**, in History, is how you give it one detail. It opens a text box with what was found, with
-passwords, keys, addresses and user names already hidden. Edit it, then press **Share this text**. The agent gets exactly that text
-and nothing else.
+When an agent needs to know more, it can ask. A **Share details** request then shows under **Waiting for you**, with the reason and
+a text box with what was found. Passwords, keys, addresses and user names are already hidden. Edit the text, then press
+**Approve and share**, or **Reject**. The agent gets exactly that text and nothing else. You can also share without being asked:
+press **Share details with the agent** in History. To change or take back what you shared, use the same place.
 
 What it can still find out: whether a library, plugin or task that it names exists, because a wrong name is refused right
 away so that it can correct it. Whether a user exists is never told. A check's counts and the outcome of a change also say a
@@ -432,11 +433,11 @@ The agent gets `OK` or `ATTENTION` and a count:
   "Results": [
     { "Check": "plugins", "Result": "ATTENTION", "Summary": "2 plugins need attention." }
   ],
-  "Next": "The administrator sees the details in History and can share them; then they are in Shared in GET /AgentAccess/Api/Proposals/{Id}."
+  "Next": "Only the administrator sees the details. To ask for them: POST /AgentAccess/Api/Proposals/{Id}/ShareRequest { \"reason\": \"...\" }. If they agree, the text is in Shared in GET /AgentAccess/Api/Proposals/{Id}."
 }
 ```
 
-Which plugins, and why, is in History, where you can share it. An answer is reused for a minute.
+Which plugins, and why, is in History, only for you. The agent can ask for it. An answer is reused for a minute.
 
 ## Long jobs
 

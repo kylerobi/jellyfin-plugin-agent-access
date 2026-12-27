@@ -106,9 +106,13 @@ public class AgentApiController : ControllerBase
         RefreshTitles = "refreshTitles: { library, stopAt } replaces titles written in Japanese, Chinese or Korean characters after the library's language changed.",
         ApiCalls = "method, path and body, or steps: [ ... ], for anything else in Jellyfin's API. You get success or failure only.",
         Result = $"GET /AgentAccess/Api/Proposals/{{id}}?wait={MostWait} answers as soon as it's decided and finished, or after {MostWait} seconds. Note and Shared are messages from the administrator.",
-        Checks = "GET /AgentAccess/Api/Checks/all, or one of: " + string.Join(", ", CheckRunner.Names.Keys) + ". No approval needed. The administrator sees the details and can share them with you.",
+        Checks = "GET /AgentAccess/Api/Checks/all, or one of: " + string.Join(", ", CheckRunner.Names.Keys) + ". No approval needed. The administrator sees the details.",
+        AskForDetails = "POST /AgentAccess/Api/Proposals/{id}/ShareRequest { reason } asks for the details of a finished check or proposal. The administrator reads and edits the text first; it is then in Shared.",
+        TellThem = LinkHelp,
         Threads = "POST /AgentAccess/Api/Threads { title, goal } groups longer work; GET /Threads/{id} shows replies.",
     };
+
+    private const string LinkHelp = "Whenever you tell the administrator that something waits for approval, include the direct link: the server address you use, then /web/#/configurationpage?name=Agent%20Access";
 
     private const string JobHelp = "runJob: { \"job\": \"scanLibrary\" | \"fillInLibrary\" | \"runTask\", \"target\": \"<library or task name>\", \"maxHours\": 6, \"ignoreErrorsFrom\": [] }. scanLibrary finds new and removed files, fillInLibrary looks up missing metadata and images without replacing any, runTask runs a scheduled task. It runs on the server with a stop time, and stops when a metadata site keeps failing.";
 
@@ -146,7 +150,7 @@ public class AgentApiController : ControllerBase
             "To change settings, prefer changeSettings: POST /AgentAccess/Api/Proposals { \"title\", \"description\", \"reason\", \"sensitiveInfo\": [], \"changeSettings\": [ { \"area\": \"server\", \"setting\": \"MaxResumePct\", \"value\": 95 }, { \"area\": \"library\", \"target\": \"Movies\", \"setting\": \"TypeOptions.Movie.MetadataFetchers\", \"value\": [\"TheMovieDb\"] }, { \"area\": \"plugin\", \"target\": \"<name>\", \"setting\": \"...\", \"value\": ... } ] }. Send only what should change: you don't need to read the settings first, and everything else is kept. When approved, the server makes the change, checks that the values were saved, nothing else changed and Jellyfin still works, and puts everything back by itself if a check fails. Read the outcome and the PASS/FAIL checks in Settings in GET /Proposals/{id}; there's no need to check anything yourself. Not for lists of entries such as repositories.",
             "changeSettings also takes: { \"area\": \"user\", \"target\": \"<name>\" or \"everyone\" (all who aren't administrators), \"setting\": \"EnableRemoteAccess\", ... } for permissions, area userpreferences for a person's playback and display choices, { \"area\": \"task\", \"target\": \"<task name>\", \"setting\": \"Schedule\", \"value\": [\"daily 03:00\"] } and area network. Network changes are undone after 5 minutes unless the administrator presses Keep.",
             "To run something long: POST /AgentAccess/Api/Proposals { \"title\", \"description\", \"reason\", \"sensitiveInfo\": [], " + JobHelp + " }",
-            "Ready-made checks, without approval: GET /AgentAccess/Api/Checks lists them, GET /AgentAccess/Api/Checks/all (or one name) runs them. You get an outcome and counts; the administrator sees the details in History and can share them.",
+            "Ready-made checks, without approval: GET /AgentAccess/Api/Checks lists them, GET /AgentAccess/Api/Checks/all (or one name) runs them. You get an outcome and counts; the administrator sees the details. To ask for them, or for the details of any finished proposal: POST /AgentAccess/Api/Proposals/{id}/ShareRequest { \"reason\": \"...\" }. The administrator reads and edits the text before you get it, in Shared in GET /Proposals/{id}.",
             "GET /AgentAccess/Api/Proposals/{id}?wait=50 answers as soon as the proposal is decided and finished, or after that many seconds. Use it instead of asking repeatedly.",
             "GET /AgentAccess/Api/Settings lists the areas; ?area=encoding, ?area=plugin&target=<name> and ?search=language list setting names, types and choices (never the current values). No scope needed, except plugins for plugin settings and tasks for task names.",
             "To change a library's options (such as its metadata language), propose POST /Library/VirtualFolders/LibraryOptions with body { \"Id\": \"<ItemId from GET /Libraries>\", \"LibraryOptions\": { \"PreferredMetadataLanguage\": \"en\" } }. Send only the options to change: everything else, folder paths included, is kept as it is when the administrator approves. PathInfos is refused.",
@@ -163,6 +167,7 @@ public class AgentApiController : ControllerBase
             "Sign-in, passwords, API keys, first-run setup (including turning IsStartupWizardCompleted off), new accounts, password reset addresses, backups and Agent Access itself can never be proposed. Code-running changes (plugin installs, repositories, CSS/HTML/scripts the web client loads, plugin settings that hold CSS/HTML/scripts, the ffmpeg path, recording post-processors, making administrators) and destructive changes (deletes, shutdown, disabling users) are refused unless the administrator turned them on.",
             "Plugin settings can be read only for plugins the administrator allowed. For plugins that keep email addresses (Account Requests, Password Reset, Email Hub), user names, sender names and mail servers are blanked too. Email addresses, passwords, keys and tokens are blanked out everywhere; private server addresses are hidden unless the token has the hosts scope.",
             "Every refusal is JSON: { code, error, adminSetting?, received?, next? }. code is stable (missing_token, token_in_address, invalid_token, token_paused, token_revoked, token_expired, access_paused, address_not_allowed, rate_limited, locked_out, scope_missing, everything_hidden, read_only_token, too_large, plugin_not_found, plugin_not_loaded, plugin_settings_not_ticked, plugin_settings_this_plugin, plugin_has_no_settings, plugin_settings_unavailable, plugin_settings_unreadable, unknown_scope, unknown_endpoint, proposal_blocked, code_changes_disabled, plugin_installs_disabled, destructive_changes_disabled, invalid_request, not_found, conflict, too_many); adminSetting names the exact place the administrator changes it; received shows what the plugin understood from your request.",
+            LinkHelp,
             "Every proposal needs, in plain words: a title; a description of what it runs; the reason it is needed; and sensitiveInfo, listing any sensitive information it needs or touches (user accounts, hidden settings, file paths, logs, personal data), or [] if none. That is what the administrator reads before approving.",
         },
         Scopes = Scopes.All.Select(s => new { s.Key, s.Label, s.Description, s.Sensitive }),
@@ -434,8 +439,71 @@ public class AgentApiController : ControllerBase
             AdminDetail = string.Join("\n\n", found.Where(x => x.Detail is not null).Select(x => $"{x.Name}\n{x.Detail}")) is { Length: > 0 } d ? d : null,
         };
         _store.AddCheck(p);
-        return Ok(new { p.Id, Results = found.Select(x => new { Check = x.Name, Result = x.Ok ? "OK" : "ATTENTION", x.Summary }), Next = found.All(x => x.Ok) ? null : "The administrator sees the details in History and can share them; then they are in Shared in GET /AgentAccess/Api/Proposals/{Id}." });
+        return Ok(new { p.Id, Results = found.Select(x => new { Check = x.Name, Result = x.Ok ? "OK" : "ATTENTION", x.Summary }), Next = found.All(x => x.Ok) ? null : "Only the administrator sees the details. To ask for them: POST /AgentAccess/Api/Proposals/{Id}/ShareRequest { \"reason\": \"...\" }. If they agree, the text is in Shared in GET /AgentAccess/Api/Proposals/{Id}." });
     }
+
+    /// <summary>
+    /// Asks the administrator for the details of something finished. They see the text, can edit it, and decide. It works for a
+    /// token that hides everything too, because nothing is sent that the administrator hasn't read.
+    /// </summary>
+    [HttpPost("Proposals/{id}/ShareRequest")]
+    [AgentScope]
+    public IActionResult AskForDetails([FromRoute] Guid id, [FromBody] ShareRequestBody body)
+    {
+        var t = Token;
+        var config = Plugin.Instance!.Configuration;
+        var about = _store.Proposal(id);
+        if (about is null || about.TokenId != t.Id)
+        {
+            return NotFound(AgentError.Make("not_found", "No such proposal."));
+        }
+
+        if (about.Kind is ProposalKind.Scope or ProposalKind.Share || about.Status is not (ProposalStatus.Done or ProposalStatus.Failed))
+        {
+            return Conflict(AgentError.Make("conflict", "Details can only be asked for once a check or proposal has finished."));
+        }
+
+        if (about.Shared is not null)
+        {
+            return Conflict(AgentError.Make("conflict", "The administrator already shared details of this.", next: $"Read Shared in GET /AgentAccess/Api/Proposals/{id}."));
+        }
+
+        var reason = Clip(body.Reason, 4000);
+        if (reason.Length < 20)
+        {
+            return BadRequest(AgentError.Make("invalid_request", "Give a reason: what you want to know and why, in at least a sentence. The administrator sees it on the card."));
+        }
+
+        if (_store.Proposals(t.Id).Any(p => p.Kind == ProposalKind.Share && p.Status == ProposalStatus.Pending && p.ShareOf == id))
+        {
+            return Conflict(AgentError.Make("conflict", "These details have already been asked for and the request is waiting."));
+        }
+
+        if (_store.PendingCount(t.Id) >= Math.Max(1, config.MaxPendingPerToken))
+        {
+            return StatusCode(429, AgentError.Make("too_many", "Too many requests are waiting. Wait for the administrator, or cancel some."));
+        }
+
+        var p = new Proposal
+        {
+            Kind = ProposalKind.Share,
+            ShareOf = id,
+            ThreadId = about.ThreadId,
+            TokenId = t.Id,
+            TokenName = t.Name,
+            Title = Clip("Share details: " + about.Title, 200),
+            Reason = reason,
+            ExpiresUtc = DateTime.UtcNow.AddHours(Math.Clamp(config.ProposalExpiryHours, 1, 24 * 30)),
+        };
+        _store.AddProposal(p);
+        _audit.Add(t.Name, t.Id, "ask-details", about.Title, "info", AgentAuthFilter.ClientAddress(HttpContext));
+        return Ok(ForAgent(p));
+    }
+
+    // For a request to share details, the text is kept with what it is about, so taking it back works for both.
+    private string? SharedWith(Proposal p) => p.Kind == ProposalKind.Share
+        ? p.Status == ProposalStatus.Done && p.ShareOf is { } about ? _store.Proposal(about)?.Shared : null
+        : p.Shared;
 
     [HttpDelete("Proposals/{id}")]
     [AgentScope(Proposes = true)]
@@ -1137,7 +1205,7 @@ public class AgentApiController : ControllerBase
         var config = Plugin.Instance!.Configuration;
         if (t.HideAll)
         {
-            return StatusCode(403, AgentError.Make("everything_hidden", "This token is set to hide everything, so it can't be allowed to read more.", AgentError.SettingsPage + " → Tokens → Edit → Hide everything", next: "Ask the administrator to share the detail you need."));
+            return StatusCode(403, AgentError.Make("everything_hidden", "This token is set to hide everything, so it can't be allowed to read more.", AgentError.SettingsPage + " → Tokens → Edit → Hide everything", next: "Ask for the details of a finished check or proposal with POST /AgentAccess/Api/Proposals/{id}/ShareRequest {\"reason\":\"...\"}."));
         }
 
         if (!string.IsNullOrWhiteSpace(body.PluginId) || string.Equals(body.Scope, "plugin-settings", StringComparison.OrdinalIgnoreCase))
@@ -1259,7 +1327,7 @@ public class AgentApiController : ControllerBase
     }
 
     /// <summary>For a token that hides everything: the outcome, without anything Jellyfin answered.</summary>
-    private static Dictionary<string, object> Short(Proposal p)
+    private Dictionary<string, object> Short(Proposal p)
     {
         var steps = p.Kind == ProposalKind.Change && p.Refresh is null && p.Settings is null && p.Job is null ? p.AllSteps() : null;
         var ran = steps?.Any(x => x.ResultStatus is not null) == true;
@@ -1278,7 +1346,7 @@ public class AgentApiController : ControllerBase
             ("RestartNeeded", p.Settings?.RestartNeeded == true ? true : null),
             ("Undone", p.Settings?.UndoneUtc is not null ? true : null),
             ("Note", p.Note),
-            ("Shared", p.Shared),
+            ("Shared", SharedWith(p)),
         };
         return all.Where(x => x.Value is not null).ToDictionary(x => x.Name, x => x.Value!);
     }
@@ -1309,7 +1377,8 @@ public class AgentApiController : ControllerBase
             Undone = p.Settings.UndoneUtc is not null,
         },
         Job = p.Job is null ? null : new { p.Job.Kind, p.Job.Target, p.Job.StopAtUtc, p.Job.Percent, p.Job.Done, p.Job.Total, p.Job.SiteErrors, Checks = Lines(p.Job.Checks) },
-        p.Shared,
+        p.ShareOf,
+        Shared = SharedWith(p),
         Steps = p.Kind == ProposalKind.Change && p.Refresh is null && p.Settings is null && p.Job is null ? p.AllSteps().Select(x => new { x.Description, x.Method, x.Path, x.ResultStatus, x.Result, Checks = p.IsTest ? x.Checks : null, Returns = p.IsTest ? x.Returns : null, CheckResults = p.IsTest ? x.CheckResults : null, Returned = p.IsTest ? x.Returned : null }) : null,
         p.Scope,
         p.Hours,
@@ -1454,6 +1523,11 @@ public class AgentApiController : ControllerBase
     public class ThreadUpdateBody
     {
         public string? Text { get; set; }
+    }
+
+    public class ShareRequestBody
+    {
+        public string? Reason { get; set; }
     }
 
     public class ScopeRequestBody

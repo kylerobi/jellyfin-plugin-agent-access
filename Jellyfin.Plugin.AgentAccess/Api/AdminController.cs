@@ -259,6 +259,38 @@ public class AdminController : ControllerBase
             return Conflict(new { error = "The token that proposed this is paused. Resume it before approving." });
         }
 
+        if (p.Kind == ProposalKind.Share)
+        {
+            var text = Text.Clean(body?.Text, 8000);
+            if (text.Length == 0)
+            {
+                return Conflict(new { error = "There is no text to share. Write something, or press Reject." });
+            }
+
+            if (p.ShareOf is not { } about || _store.Proposal(about) is not { } source || source.TokenId != p.TokenId)
+            {
+                return Conflict(new { error = "What this asks about is no longer in History. Reject this request." });
+            }
+
+            var shared = _store.Transition(id, ProposalStatus.Pending, x =>
+            {
+                x.Status = ProposalStatus.Done;
+                x.DecidedUtc = DateTime.UtcNow;
+                x.FinishedUtc = x.DecidedUtc;
+                x.DecidedBy = AdminName;
+                x.Note = string.IsNullOrWhiteSpace(body?.Note) ? null : body!.Note!.Trim();
+                x.Result = "Shared.";
+            });
+            if (shared is null)
+            {
+                return Conflict(new { error = "This request was already decided." });
+            }
+
+            _store.Annotate(about, x => x.Shared = text);
+            _audit.Add(Actor, p.TokenId, "share", source.Title, "info", From);
+            return Ok(shared);
+        }
+
         if (p.Kind == ProposalKind.Scope && p.Scope.StartsWith("plugin-settings:", StringComparison.Ordinal))
         {
             var pid = Guid.Parse(p.Scope["plugin-settings:".Length..]);
@@ -925,6 +957,9 @@ public class AdminController : ControllerBase
 
         /// <summary>Settings changes only: the mark of the values the administrator was shown.</summary>
         public string? Mark { get; set; }
+
+        /// <summary>Requests to share details only: the text the administrator read, edited and agreed to send.</summary>
+        public string? Text { get; set; }
     }
 
     public class RejectBody

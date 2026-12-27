@@ -766,11 +766,16 @@
                 list.forEach(function (p) { box.appendChild(pendingCard(p)); });
             }
 
+            // The administrator reads and edits the exact text before the agent can get it.
+            var SHAREFIELD = '<div class="aa-field"><label>The agent gets exactly this text</label><textarea class="aa-sharetext" maxlength="8000" rows="8"></textarea>' +
+                '<div class="fieldDescription">Remove anything you don\'t want to send. Passwords, keys, addresses and user names were hidden for you, but names of media, plugins and folders can still be in it.</div></div>';
+
             function pendingCard(p) {
                 var card = document.createElement('div');
                 card.className = 'aa-card';
                 var id = pick(p, 'Id');
                 var isScope = pick(p, 'Kind') === 'Scope';
+                var isShare = pick(p, 'Kind') === 'Share';
                 var html = '<h3>' + esc(pick(p, 'Title')) + '</h3>' +
                     '<div class="aa-meta">From token <b>' + esc(pick(p, 'TokenName')) + '</b>' + threadTag(p) + ' · ' + esc(when(pick(p, 'CreatedUtc'))) + ' · expires ' + esc(when(pick(p, 'ExpiresUtc'))) + '</div>';
                 var owner = state.tokens.filter(function (t) { return pick(t, 'Id') === pick(p, 'TokenId'); })[0];
@@ -789,6 +794,8 @@
                         [[1, '1 hour'], [4, '4 hours'], [24, '24 hours'], [168, '7 days'], [0, 'Until the token expires']].map(function (o) {
                             return '<option value="' + o[0] + '"' + (o[0] === h ? ' selected' : '') + '>Allow for ' + o[1] + '</option>';
                         }).join('') + '</select></div>';
+                } else if (isShare) {
+                    html += SHAREFIELD;
                 } else {
                     var isTest = !!pick(p, 'IsTest');
                     if (isTest) {
@@ -825,14 +832,21 @@
                     if (steps.length > 1) { html += '<div class="aa-meta">Steps run in this order and stop at the first one that fails. Each step is checked against the settings as they are when it runs.</div>'; }
                 }
                 html += '<div class="aa-btns">' +
-                    '<button is="emby-button" type="button" class="raised button-submit emby-button aa-approve"><span>' + (isScope ? 'Allow' : (pick(p, 'IsTest') ? 'Approve and run test' : (stepsOf(p).some(isRestart) ? 'Approve and restart Jellyfin' : 'Approve and run'))) + '</span></button>' +
+                    '<button is="emby-button" type="button" class="raised button-submit emby-button aa-approve"><span>' + (isShare ? 'Approve and share' : isScope ? 'Allow' : (pick(p, 'IsTest') ? 'Approve and run test' : (stepsOf(p).some(isRestart) ? 'Approve and restart Jellyfin' : 'Approve and run'))) + '</span></button>' +
                     '<input type="text" class="aa-note" maxlength="500" placeholder="Note for the token (optional)" />' +
                     '<button is="emby-button" type="button" class="raised emby-button aa-reject"><span>Reject</span></button></div>' +
                     '<div class="aa-msg"></div>';
                 card.innerHTML = html;
                 var msg = card.querySelector('.aa-msg');
 
-                if (pick(p, 'Refresh')) {
+                if (isShare) {
+                    var send = card.querySelector('.aa-approve');
+                    send.disabled = true;
+                    api('GET', 'Proposals/' + pick(p, 'ShareOf') + '/Share').then(function (r) {
+                        card.querySelector('.aa-sharetext').value = showHidden(pick(r, 'Text') || '');
+                        send.disabled = false;
+                    }, function (e) { msg.textContent = 'The details couldn\'t be loaded, so this can\'t be approved. ' + e.message; msg.className = 'aa-msg aa-err'; });
+                } else if (pick(p, 'Refresh')) {
                     loadShows(id, card);
                 } else if (pick(p, 'Settings')) {
                     loadSettingsPreview(id, card);
@@ -852,8 +866,10 @@
                     var note = card.querySelector('.aa-note').value;
                     all('.aa-approve').forEach(function (b) { b.setAttribute('data-was', b.disabled ? '1' : ''); });
                     all('.aa-approve, .aa-reject').forEach(function (b) { b.disabled = true; });
-                    msg.textContent = isScope ? 'Allowing…' : (pick(p, 'Settings') ? 'Changing and checking. This takes up to a minute…' : 'Running…'); msg.className = 'aa-msg';
-                    var done = pick(p, 'Refresh')
+                    msg.textContent = isShare ? 'Sharing…' : isScope ? 'Allowing…' : (pick(p, 'Settings') ? 'Changing and checking. This takes up to a minute…' : 'Running…'); msg.className = 'aa-msg';
+                    var done = isShare
+                        ? api('POST', 'Proposals/' + id + '/Approve', { Note: note, Text: card.querySelector('.aa-sharetext').value }).then(function () { return 'Shared. You can change or take it back in History.'; })
+                        : pick(p, 'Refresh')
                         ? api('POST', 'Proposals/' + id + '/Approve', { Note: note, Shows: tickedShows(card) }).then(function () { return 'Started. It runs on the server, so you can close this page.'; })
                         : pick(p, 'Job')
                         ? api('POST', 'Proposals/' + id + '/Approve', { Note: note }).then(function () { return 'Started. It runs on the server, so you can close this page.'; })
@@ -1125,7 +1141,7 @@
                     });
                     state.proposals.filter(function (p) { return pick(p, 'ThreadId') === id; }).forEach(function (p) {
                         var st = pick(p, 'Status');
-                        items.push({ at: pick(p, 'CreatedUtc'), html: '<li class="aa-prop"><span class="aa-pill ' + esc(st) + '">' + esc(st) + '</span>' + esc(pick(p, 'Kind') === 'Scope' ? 'Asked: ' + pick(p, 'Title') : 'Proposal: ' + pick(p, 'Title')) + ' <span class="aa-meta">· ' + esc(when(pick(p, 'CreatedUtc'))) + '</span></li>' });
+                        items.push({ at: pick(p, 'CreatedUtc'), html: '<li class="aa-prop"><span class="aa-pill ' + esc(st) + '">' + esc(st) + '</span>' + esc(/^(Scope|Share)$/.test(pick(p, 'Kind')) ? 'Asked: ' + pick(p, 'Title') : 'Proposal: ' + pick(p, 'Title')) + ' <span class="aa-meta">· ' + esc(when(pick(p, 'CreatedUtc'))) + '</span></li>' });
                     });
                     items.sort(function (a, b) { return new Date(a.at) - new Date(b.at); });
                     var card = document.createElement('div');
@@ -1171,7 +1187,8 @@
                 if (!list.length) { box.innerHTML = '<div class="aa-empty">No decided proposals yet.</div>'; return; }
                 box.innerHTML = list.map(function (p) {
                     var st = pick(p, 'Status');
-                    var isScope = pick(p, 'Kind') === 'Scope';
+                    // Neither ran anything, so there are no steps to show and nothing of their own to share.
+                    var isScope = pick(p, 'Kind') === 'Scope' || pick(p, 'Kind') === 'Share';
                     var detail = isScope ? '' : (pick(p, 'Settings') ? settingsHistory(p) : '') +
                         (pick(p, 'Job') ? '<div>' + esc(JOBS[pick(pick(p, 'Job'), 'Kind')]) + ': <b>' + esc(showHidden(pick(pick(p, 'Job'), 'Target'))) + '</b></div>' + checkList(pick(pick(p, 'Job'), 'Checks') || []) : '') +
                         (pick(p, 'AdminDetail') ? '<details' + (pick(p, 'Kind') === 'Check' ? ' open' : '') + '><summary>Details (only you see this)</summary><div class="aa-reason">' + esc(showHidden(pick(p, 'AdminDetail'))) + '</div></details>' : '') +
@@ -1204,14 +1221,12 @@
                 }).join('');
             }
 
-            // The administrator reads and edits the exact text before the agent can get it.
             function openShare(b) {
                 var id = b.getAttribute('data-id');
                 var box = b.closest('.aa-card').querySelector('.aa-sharebox');
                 b.disabled = true;
                 api('GET', 'Proposals/' + id + '/Share').then(function (r) {
-                    box.innerHTML = '<div class="aa-field"><label>The agent gets exactly this text</label><textarea class="aa-sharetext" maxlength="8000" rows="8"></textarea>' +
-                        '<div class="fieldDescription">Remove anything you don\'t want to send. Passwords, keys, addresses and user names were hidden for you, but names of media, plugins and folders can still be in it. Save it empty to share nothing.</div></div>' +
+                    box.innerHTML = SHAREFIELD + '<div class="aa-meta">Save it empty to share nothing.</div>' +
                         '<div class="aa-btns"><button is="emby-button" type="button" class="raised button-submit emby-button aa-sharesend"><span>Share this text</span></button>' +
                         '<button is="emby-button" type="button" class="raised emby-button aa-sharecancel"><span>Cancel</span></button></div><div class="aa-msg"></div>';
                     box.querySelector('textarea').value = showHidden(pick(r, 'Text') || '');
