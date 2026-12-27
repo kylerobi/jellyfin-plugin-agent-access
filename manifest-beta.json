@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.1.0.173",
+        "changelog": "- A running test now shows a progress bar and which step it is on.\n- New: an assistant can propose changing one library setting, such as its language. Every other setting and the library's folders stay as they are.\n- Security: tests could reveal server names and user names from settings, and could be used to guess hidden values. Both are closed.\n- Fixed: tests keep going when one step gets an error, and approving a change to text containing a dollar sign works.\n- New: an assistant can ask to refresh the shows whose titles are still in Japanese, Chinese or Korean characters. You see and pick the shows; it only gets counts. It runs in small batches and stops on errors or at a set time.\n- New setting for the most steps in one proposal, 20 by default (it was 10).\n- The approval card now warns when a refresh would replace metadata or images.\n- Agents can now change server, library, transcoding and plugin settings by name, without ever seeing the current values.\n- After you approve, the server checks that everything still works and puts the old values back by itself if something broke.\n- History has an Undo button for settings changes, for 30 days.\n- Cards now warn when a change moves a folder that Jellyfin empties by itself, or adds options to ffmpeg through the graphics device setting.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-1.1.0.173/agent-access_1.1.0.173.zip",
+        "checksum": "ff31362d43badaa303a0d4dabff28216",
+        "timestamp": "2026-12-27T02:21:41Z"
+      },
+      {
         "version": "1.1.0.169",
         "changelog": "- A running test now shows a progress bar and which step it is on.\n- New: an assistant can propose changing one library setting, such as its language. Every other setting and the library's folders stay as they are.\n- Security: tests could reveal server names and user names from settings, and could be used to guess hidden values. Both are closed.\n- Fixed: tests keep going when one step gets an error, and approving a change to text containing a dollar sign works.\n- New: an assistant can ask to refresh the shows whose titles are still in Japanese, Chinese or Korean characters. You see and pick the shows; it only gets counts. It runs in small batches and stops on errors or at a set time.\n- New setting for the most steps in one proposal, 20 by default (it was 10).\n- The approval card now warns when a refresh would replace metadata or images.",
         "targetAbi": "12.0.0.0",
