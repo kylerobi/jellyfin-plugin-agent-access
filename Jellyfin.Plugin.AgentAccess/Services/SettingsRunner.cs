@@ -1001,7 +1001,10 @@ public partial class SettingsRunner
         try
         {
             var now = s.Load();
-            return Xml(now) == Xml(ToJson(s).Deserialize(s.Type, SettingsCatalog.Json)!);
+            return Compared(now) == Compared(ToJson(s).Deserialize(s.Type, SettingsCatalog.Json)!);
+
+            // Jellyfin's JSON marks every time as UTC. The time itself is unchanged, so only the added "Z" is ignored.
+            string Compared(object o) => UtcMark().Replace(Xml(o), "$1");
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException or ArgumentException or InvalidCastException)
         {
@@ -1032,6 +1035,9 @@ public partial class SettingsRunner
         _xml.SerializeToStream(o, stream);
         return Encoding.UTF8.GetString(stream.ToArray());
     }
+
+    [GeneratedRegex(@"(>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)Z(?=<)")]
+    private static partial Regex UtcMark();
 
     [GeneratedRegex(@"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$")]
     private static partial Regex LanguageCode();
