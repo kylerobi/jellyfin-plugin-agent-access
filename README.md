@@ -743,11 +743,28 @@ The response is the stored proposal:
 }
 ```
 
+### Changing one library option
+
+Jellyfin replaces a library's whole options block, folder paths included. Send only what should change:
+
+```json
+{
+  "method": "POST",
+  "path": "/Library/VirtualFolders/LibraryOptions",
+  "body": { "Id": "<ItemId from GET /Libraries>", "LibraryOptions": { "PreferredMetadataLanguage": "en", "MetadataCountryCode": "US" } }
+}
+```
+
+On approval the administrator's browser reads the library as it is, changes only those options and sends the full block
+back, so the folders and every other option stay the same and the agent never sees the paths. `PathInfos` and unknown
+options are refused, and nothing is sent when the library or its folders can't be read. Turning a library off
+(`Enabled: false`) counts as a destructive change.
+
 ### Tests: checking something without seeing the answer
 
 A test is a proposal that only reads. You approve it like any other, your browser makes the GET calls, and the answers
 stay in your browser and on the server for a moment: they are never stored and never sent to the agent. The agent gets
-back one PASS/FAIL line per check and the values it asked for (still redacted), nothing else.
+back one PASS, FAIL or NOT CHECKED line per check and the values it asked for (still redacted), nothing else.
 
 ```json
 {
@@ -772,8 +789,13 @@ back one PASS/FAIL line per check and the values it asked for (still redacted), 
 - Every step must be a GET, and every step needs at least one check or returned value. At most 10 of each per step.
 - Checks: `exists`, `missing`, `equals`, `notEquals`, `min`, `max`, `contains`, `notContains`. Paths look like
   `Items[0].Name` or `Plugins.length`; an empty path checks the HTTP status.
-- Paths that look like passwords, keys or tokens are refused, and so are log contents and anything under
-  `/Auth`, sign-in or setup.
+- Returned values go through the same hiding rules as settings: passwords, keys, addresses, server names and user names
+  come back as markers. A check on a hidden value answers NOT CHECKED, so it can't be guessed piece by piece; `exists`
+  and `missing` still work.
+- Paths that look like passwords, keys or tokens are refused, and so are log contents, media streams and downloads, and
+  anything under `/Auth`, sign-in or setup.
+- A check whose path isn't in the answer fails, also for `notEquals` and `notContains`. When Jellyfin answers with an
+  error, the test goes on to the next step; only checks on the status (empty path) are answered for that step.
 - The card lists the checks and values in words, and `receives` says in plain words what comes back. After the run,
   History shows exactly what was sent back.
 

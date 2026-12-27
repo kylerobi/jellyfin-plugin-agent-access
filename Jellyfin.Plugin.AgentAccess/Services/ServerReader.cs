@@ -376,6 +376,8 @@ public class ServerReader
                 CollectionType = f.CollectionType?.ToString(),
                 Items = count,
                 f.RefreshStatus,
+                f.LibraryOptions?.PreferredMetadataLanguage,
+                f.LibraryOptions?.MetadataCountryCode,
                 Locations = t.HasScope(Scopes.Paths) ? f.Locations : null,
             };
         }).ToList();

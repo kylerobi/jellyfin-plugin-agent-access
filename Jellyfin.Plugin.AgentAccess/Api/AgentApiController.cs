@@ -104,7 +104,8 @@ public class AgentApiController : ControllerBase
             "Several calls in one proposal: replace method/path/body with \"steps\": [ { \"description\": \"...\", \"method\": \"POST\", \"path\": \"...\", \"body\": { ... } }, ... ] (at most 10). They run in order and stop at the first failure.",
             "POST /AgentAccess/Api/ScopeRequests  { \"scope\": \"logs\", \"reason\": \"...\", \"hours\": 1 }",
             "POST /AgentAccess/Api/ScopeRequests  { \"pluginId\": \"<id or name>\", \"reason\": \"...\" }  — asks the administrator to tick one plugin as readable (applies to every token with the config scope; takes effect at once, no restart or new token).",
-            "To test something without exposing the answers: POST /AgentAccess/Api/Proposals { \"test\": true, \"title\", \"description\", \"reason\", \"sensitiveInfo\": [...], \"receives\": [\"what you will get back, in plain words\"], \"steps\": [ { \"description\": \"...\", \"method\": \"GET\", \"path\": \"/Plugins\", \"checks\": [ { \"path\": \"length\", \"op\": \"min\", \"value\": \"1\" } ], \"returns\": [ \"[0].Version\" ] } ] }. GET steps only. Checks: exists, missing, equals, notEquals, min, max, contains, notContains on a path into the JSON answer (Items[0].Name, Plugins.length; empty path = HTTP status). You get only PASS/FAIL lines and the returned values (redacted), read with GET /Proposals/{id}.",
+            "To test something without exposing the answers: POST /AgentAccess/Api/Proposals { \"test\": true, \"title\", \"description\", \"reason\", \"sensitiveInfo\": [...], \"receives\": [\"what you will get back, in plain words\"], \"steps\": [ { \"description\": \"...\", \"method\": \"GET\", \"path\": \"/Plugins\", \"checks\": [ { \"path\": \"length\", \"op\": \"min\", \"value\": \"1\" } ], \"returns\": [ \"[0].Version\" ] } ] }. GET steps only. Checks: exists, missing, equals, notEquals, min, max, contains, notContains on a path into the JSON answer (Items[0].Name, Plugins.length; empty path = HTTP status). Steps run even if an earlier one answers with an error. Hidden values can't be checked, only whether they exist. You get only PASS/FAIL/NOT CHECKED lines and the returned values (redacted), read with GET /Proposals/{id}.",
+            "To change a library's options (such as its metadata language), propose POST /Library/VirtualFolders/LibraryOptions with body { \"Id\": \"<ItemId from GET /Libraries>\", \"LibraryOptions\": { \"PreferredMetadataLanguage\": \"en\" } }. Send only the options to change: everything else, folder paths included, is kept as it is when the administrator approves. PathInfos is refused.",
             "GET /AgentAccess/Api/Proposals, GET /AgentAccess/Api/Proposals/{id}, DELETE /AgentAccess/Api/Proposals/{id} (cancel while pending)",
             "Threads group one piece of work: POST /AgentAccess/Api/Threads { \"title\": \"...\", \"goal\": \"...\" }; then pass \"threadId\" in proposals and scope requests; POST /Threads/{id}/Updates { \"text\": \"...\" } to keep the administrator informed (their replies show in GET /Threads/{id}); POST /Threads/{id}/Close { \"text\": \"summary\" } when done. A scope granted for a thread ends when the thread closes.",
         },
@@ -356,6 +357,12 @@ public class AgentApiController : ControllerBase
             }
 
             var refusal = ChangePolicy.Refuse(method, path, json, config.ExtraBlockedPaths);
+            if (refusal is null && ChangePolicy.IsLibraryOptions(path))
+            {
+                (refusal, json) = ChangePolicy.LibraryOptions(method, path, json);
+                path = refusal is null ? ChangePolicy.LibraryOptionsPath : path;
+            }
+
             var refusalCode = "proposal_blocked";
             string? refusalSetting = refusal is not null && refusal.Contains("Changes under", StringComparison.Ordinal)
                 ? AgentError.SettingsPage + " → Settings → Also never allow proposals to these API paths (built-in blocks can't be removed)"
@@ -396,6 +403,10 @@ public class AgentApiController : ControllerBase
             if (json.Contains("__REDACTED", StringComparison.Ordinal))
             {
                 noticed.Add(label + "Reuses saved values that are hidden from the agent (passwords, keys, addresses). Your browser fills them in from the current settings; the agent never sees them.");
+            }
+            else if (json.Contains("[redacted", StringComparison.Ordinal))
+            {
+                noticed.Add(label + "Keeps a text with a hidden part, such as a server address in a link. Your browser puts the saved text back when you approve; the agent never sees it.");
             }
 
             var normal = ChangePolicy.Split(path).Path;
@@ -524,14 +535,14 @@ public class AgentApiController : ControllerBase
             var refusal = TestRunner.RefuseStep((a.Method ?? string.Empty).Trim(), path, config.ExtraBlockedPaths);
             if (refusal is null)
             {
-                var checks = (a.Checks ?? new List<CheckBody>()).Select(c => new TestCheck { Path = (c.Path ?? string.Empty).Trim(), Op = (c.Op ?? string.Empty).Trim(), Value = c.Value is null ? null : Clip(c.Value, 200) }).ToList();
+                var checks = (a.Checks ?? new List<CheckBody>()).Where(c => c is not null).Select(c => new TestCheck { Path = (c.Path ?? string.Empty).Trim(), Op = (c.Op ?? string.Empty).Trim(), Value = CheckValue(c.Value) }).ToList();
                 var returns = (a.Returns ?? new List<string>()).Select(x => (x ?? string.Empty).Trim()).ToList();
                 refusal = TestRunner.RefuseQuestions(checks, returns);
                 if (refusal is null)
                 {
                     steps.Add(new ProposalStep
                     {
-                        Description = Clip(asked.Count > 1 ? a.Description : body.Description, 2000),
+                        Description = Clip(string.IsNullOrWhiteSpace(a.Description) ? body.Description : a.Description, 2000),
                         Method = "GET",
                         Path = path,
                         Checks = checks,
@@ -551,7 +562,7 @@ public class AgentApiController : ControllerBase
         }
 
         var noticed = new List<string> { "Test: only reads. Nothing on the server is changed, and the full answers are not sent to the agent." };
-        if (new[] { body.Title, body.Description, body.Reason }.Concat(body.SensitiveInfo ?? new List<string>()).Concat(receives).Any(Text.HadHidden))
+        if (new[] { body.Title, body.Description, body.Reason }.Concat(body.SensitiveInfo ?? new List<string>()).Concat(body.Receives ?? new List<string>()).Concat(asked.Select(x => x.Description)).Any(Text.HadHidden))
         {
             noticed.Add("The agent's text contained invisible or direction-changing characters. They were removed, so what you see is what it says.");
         }
@@ -575,7 +586,7 @@ public class AgentApiController : ControllerBase
             ExpiresUtc = DateTime.UtcNow.AddHours(Math.Clamp(config.ProposalExpiryHours, 1, 24 * 30)),
         };
         _store.AddProposal(p);
-        _audit.Add(t.Name, t.Id, "propose", $"test, {steps.Count} step(s): {p.Title}", "info", from);
+        _audit.Add(t.Name, t.Id, "propose", $"test, GET {string.Join(", GET ", steps.Select(x => ChangePolicy.Split(x.Path).Path))}: {p.Title}", "info", from);
         return Ok(ForAgent(p));
     }
 
@@ -863,6 +874,11 @@ public class AgentApiController : ControllerBase
 
     private static string Clip(string? s, int max) => Text.Clean(s, max);
 
+    // Not clipped: a shortened value would be a different question, so one that is too long is refused.
+    private static string? CheckValue(JsonElement? v) => v is not { ValueKind: not JsonValueKind.Undefined and not JsonValueKind.Null } e
+        ? null
+        : Text.Clean(e.ValueKind == JsonValueKind.String ? e.GetString() : e.GetRawText(), 1000);
+
     private static bool BodyHasHidden(System.Text.Json.Nodes.JsonNode? n) => n switch
     {
         System.Text.Json.Nodes.JsonObject o => o.Any(kv => Text.HadHidden(kv.Key) || BodyHasHidden(kv.Value)),
@@ -921,7 +937,8 @@ public class AgentApiController : ControllerBase
 
         public string? Op { get; set; }
 
-        public string? Value { get; set; }
+        /// <summary>Text, a number or true/false.</summary>
+        public JsonElement? Value { get; set; }
     }
 
     public class ThreadBody

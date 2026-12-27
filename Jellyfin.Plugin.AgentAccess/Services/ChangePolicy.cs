@@ -235,7 +235,72 @@ public static partial class ChangePolicy
             return "Disables a user account, locking that person out.";
         }
 
+        if (IsLibraryOptions(path) && ValuesOf(Parse(body), "Enabled").Any(v => !IsTrue(v)))
+        {
+            return "Turns a library off. Its items disappear from Jellyfin.";
+        }
+
         return null;
+    }
+
+    public const string LibraryOptionsPath = "/Library/VirtualFolders/LibraryOptions";
+
+    public static bool IsLibraryOptions(string path) =>
+        Normalise(Split(path).Path).Equals(LibraryOptionsPath, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Checks a change to one library's options and returns the body to store, or why it's refused. Jellyfin replaces the
+    /// whole block, so the page fills in everything the agent leaves out, folder paths included. The agent sends only what
+    /// it wants to change and never the folders.
+    /// </summary>
+    public static (string? Refusal, string Body) LibraryOptions(string method, string path, string body)
+    {
+        if (method != "POST" || Split(path).Query.Length > 0)
+        {
+            return ($"Change library options with POST {LibraryOptionsPath} and no query.", body);
+        }
+
+        const string Shape = "Send {\"Id\": \"<the library's ItemId from GET /AgentAccess/Api/Libraries>\", \"LibraryOptions\": { only the options to change }}.";
+        var known = typeof(MediaBrowser.Model.Configuration.LibraryOptions).GetProperties().Select(x => x.Name).ToList();
+        try
+        {
+            if (Parse(body) is not JsonObject root || root.Count != 2
+                || root.FirstOrDefault(x => x.Key.Equals("Id", StringComparison.OrdinalIgnoreCase)).Value is not JsonValue idValue
+                || !idValue.TryGetValue<string>(out var idText) || !Guid.TryParse(idText, out var id)
+                || root.FirstOrDefault(x => x.Key.Equals("LibraryOptions", StringComparison.OrdinalIgnoreCase)).Value is not JsonObject asked || asked.Count == 0)
+            {
+                return (Shape, body);
+            }
+
+            var options = new JsonObject();
+            foreach (var (key, value) in asked)
+            {
+                var name = known.FirstOrDefault(x => x.Equals(key, StringComparison.OrdinalIgnoreCase));
+                if (name is null)
+                {
+                    return ($"\"{Services.Text.Clean(key, 60)}\" isn't a library option.", body);
+                }
+
+                if (name == "PathInfos")
+                {
+                    return ("Leave PathInfos out: a library's folders can't be changed this way. They're kept as they are.", body);
+                }
+
+                if (options.ContainsKey(name))
+                {
+                    return ($"{name} is there twice.", body);
+                }
+
+                options[name] = value?.DeepClone();
+            }
+
+            return (null, new JsonObject { ["Id"] = id.ToString("N"), ["LibraryOptions"] = options }.ToJsonString());
+        }
+        catch (ArgumentException)
+        {
+            // The same name twice in the JSON.
+            return (Shape, body);
+        }
     }
 
     /// <summary>True for POST /System/Restart.</summary>
@@ -332,6 +397,13 @@ public static partial class ChangePolicy
     {
         var p = Uri.UnescapeDataString(path);
         return p.Contains(id.ToString("D"), StringComparison.OrdinalIgnoreCase) || p.Contains(id.ToString("N"), StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>True when the path belongs to a plugin that keeps people's addresses (its own API or its settings).</summary>
+    public static bool TouchesPersonalDataPlugin(string path)
+    {
+        var p = Normalise(Split(path).Path);
+        return PersonalDataPlugins.Any(x => p.StartsWith(x.ApiPrefix, StringComparison.OrdinalIgnoreCase) || MentionsGuid(path, x.Id));
     }
 
     public static (string Path, string Query) Split(string path)

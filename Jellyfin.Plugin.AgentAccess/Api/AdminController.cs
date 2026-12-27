@@ -443,25 +443,20 @@ public class AdminController : ControllerBase
     /// </summary>
     private IActionResult TestResult(Guid id, Proposal prop, AgentToken? token, AgentToken bare, ResultBody body, List<ResultBody> results)
     {
-        string Hide(string s) => _redact.Text(s, bare);
         var ran = results.Count > 0 ? results : new List<ResultBody> { body };
-        var ok = ran.Count == prop.Steps.Count && ran.All(r => r.Status is >= 200 and < 300);
+        // Every step got an answer. Whether the checks passed is what the test reports, not whether it ran.
+        var ok = ran.Count == prop.Steps.Count && ran.All(r => r.Status > 0);
         var p = _store.Transition(id, ProposalStatus.Running, x =>
         {
-            var passed = 0;
-            var total = 0;
-            for (var i = 0; i < x.Steps.Count; i++)
+            var lines = new List<string>();
+            for (var i = 0; i < x.Steps.Count && i < ran.Count; i++)
             {
-                if (i < ran.Count)
-                {
-                    TestRunner.Evaluate(x.Steps[i], ran[i].Status, ran[i].Body, Hide);
-                    passed += x.Steps[i].CheckResults!.Count(r => r.StartsWith("PASS", StringComparison.Ordinal));
-                    total += x.Steps[i].CheckResults!.Count;
-                }
+                var personal = ChangePolicy.TouchesPersonalDataPlugin(x.Steps[i].Path);
+                TestRunner.Evaluate(x.Steps[i], ran[i].Status, ran[i].Body, ran[i].TooLarge, (node, key) => _redact.Settings(personal ? Redactor.HideContactFields(node, key) : node, bare, key));
+                lines.AddRange(x.Steps[i].CheckResults!);
             }
 
-            var summary = $"{passed} of {total} checks passed" + (ok ? "." : "; not every step could be run.");
-            Finish(x, ok, ran.LastOrDefault()?.Status, summary);
+            Finish(x, ok, ran[^1].Status, TestRunner.Summary(lines) + (ok ? string.Empty : " Not every step could be run."));
         });
         if (p is null)
         {
@@ -684,6 +679,9 @@ public class AdminController : ControllerBase
         public int Status { get; set; }
 
         public string? Body { get; set; }
+
+        /// <summary>Test steps: the answer was too large to send for checking, so Body is empty.</summary>
+        public bool TooLarge { get; set; }
 
         /// <summary>One result per step that ran, in order (multi-step proposals).</summary>
         public List<ResultBody>? Steps { get; set; }

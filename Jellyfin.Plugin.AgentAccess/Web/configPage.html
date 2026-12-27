@@ -327,7 +327,8 @@
             function restoreInText(proposed, current) {
                 if (typeof current !== 'string') { return null; }
                 var parts = proposed.split(PLACEHOLDER_ALL);
-                var esc2 = function (t) { return t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); };
+                // Never write a dollar sign followed by a brace on this page: Jellyfin takes it for a translation and removes it.
+                var esc2 = function (t) { return t.replace(/[.*+?^{}()|$[\]\\]/g, '\\$&'); };
                 var re;
                 try { re = new RegExp('^' + parts.map(esc2).join('([^\\s"\'<>]+?)') + '$'); } catch (e) { return null; }
                 var m = re.exec(current);
@@ -368,7 +369,47 @@
                 return null;
             }
 
+            // One library's options. Jellyfin replaces the whole block, folder paths included, so what the proposal leaves
+            // out is filled in from the library as it is now (see mergeLibraryOptions).
+            function isLibraryOptions(p) {
+                return pick(p, 'Method') === 'POST' && /^\/Library\/VirtualFolders\/LibraryOptions\/?$/i.test(String(pick(p, 'Path')).split('?')[0]);
+            }
+
+            function sameId(a, b) {
+                var n = function (x) { return String(x || '').replace(/-/g, '').toLowerCase(); };
+                return n(a) !== '' && n(a) === n(b);
+            }
+
+            function fetchLibrary(p) {
+                var asked = null;
+                try { asked = JSON.parse(pick(p, 'Body')); } catch (e) { asked = null; }
+                return call('GET', '/Library/VirtualFolders').then(function (r) {
+                    var list = r.ok && Array.isArray(r.json) ? r.json : [];
+                    var lib = list.filter(function (x) { return sameId(pick(x, 'ItemId'), pick(asked, 'Id')); });
+                    var options = lib.length === 1 ? pick(lib[0], 'LibraryOptions') : null;
+                    var folders = pick(options, 'PathInfos');
+                    if (!options || !Array.isArray(folders) || !folders.length) { return null; }
+                    return { Id: pick(lib[0], 'ItemId'), LibraryOptions: options, LibraryName: pick(lib[0], 'Name') };
+                });
+            }
+
+            // The library's options as they are now, with only the proposal's values changed. The folder list always comes from
+            // the server. Anything unexpected throws, because sending an incomplete block would detach the library's folders.
+            function mergeLibraryOptions(proposed, current) {
+                if (!current) { throw new Error('This library and its folders couldn\'t be read, so its settings can\'t be changed safely. Nothing was sent.'); }
+                var asked = pick(proposed, 'LibraryOptions');
+                if (!asked || typeof asked !== 'object' || Array.isArray(asked)) { throw new Error('The proposal has no library options. Nothing was sent.'); }
+                var merged = JSON.parse(JSON.stringify(current.LibraryOptions));
+                Object.keys(asked).forEach(function (k) {
+                    if (k.toLowerCase() === 'pathinfos') { throw new Error('The proposal sends the library\'s folders. Those can\'t be changed this way. Nothing was sent.'); }
+                    var known = Object.keys(merged).filter(function (x) { return x.toLowerCase() === k.toLowerCase(); })[0];
+                    merged[known || k] = asked[k];
+                });
+                return { Id: current.Id, LibraryOptions: merged };
+            }
+
             function fetchCurrent(p) {
+                if (isLibraryOptions(p)) { return fetchLibrary(p); }
                 var target = currentFor(pick(p, 'Method'), pick(p, 'Path'));
                 if (!target) { return Promise.resolve(null); }
                 return call('GET', target.path).then(function (r) {
@@ -382,6 +423,12 @@
                 var raw = pick(p, 'Body') || '';
                 if (!raw) { return { body: '', proposed: null }; }
                 var proposed = JSON.parse(raw);
+                if (isLibraryOptions(p)) {
+                    var gaps = current ? restoreSecrets(proposed, current, '', []) : [];
+                    if (gaps.length) { throw new Error('The proposal sends hidden values that couldn\'t be matched to current settings: ' + gaps.join(', ')); }
+                    proposed = mergeLibraryOptions(proposed, current);
+                    return { body: JSON.stringify(proposed), proposed: proposed };
+                }
                 if (raw.indexOf('__REDACTED') >= 0 || PLACEHOLDER.test(raw)) {
                     var missing = restoreSecrets(proposed, current, '', []);
                     if (missing.length) { throw new Error('The proposal sends hidden values that couldn\'t be matched to current settings: ' + missing.join(', ')); }
@@ -498,6 +545,7 @@
                         msg.textContent = typeof text === 'string' ? text : 'Allowed.'; msg.className = 'aa-msg aa-ok';
                         setTimeout(load, 1200);
                     }, function (e) {
+                        all('.aa-runbar, .aa-barlabel').forEach(function (b) { b.remove(); });
                         msg.textContent = e.message; msg.className = 'aa-msg aa-err';
                         setTimeout(load, 2500);
                     }).finally(function () { all('.aa-approve, .aa-reject').forEach(function (b) { b.disabled = false; }); });
@@ -511,7 +559,7 @@
                 return card;
             }
 
-            // A progress bar on a running test: filled as each step finishes, and moving (no value) while one is running.
+            // A progress bar on a running test: filled as each step finishes.
             function showBar(card, done, total) {
                 var bar = card.querySelector('progress.aa-runbar');
                 if (!bar) {
@@ -552,7 +600,7 @@
                     out += '<div class="aa-sec-h">Checks (yes or no answers)</div><ul>' + checks.map(function (c) { return '<li>' + esc(describeCheck(c)) + '</li>'; }).join('') + '</ul>';
                 }
                 if (returns.length) {
-                    out += '<div class="aa-sec-h">Values sent back</div><ul>' + returns.map(function (r) { return '<li>' + esc(r) + '</li>'; }).join('') + '</ul>';
+                    out += '<div class="aa-sec-h">Values sent back</div><ul>' + returns.map(function (r) { return '<li>' + esc(r || 'the answer code') + '</li>'; }).join('') + '</ul>';
                 }
                 return out;
             }
@@ -560,7 +608,7 @@
             function describeCheck(c) {
                 var v = pick(c, 'Value');
                 var what = pick(c, 'Path') || 'the status';
-                return what + ({ exists: ' is present', missing: ' is missing', equals: ' equals "' + v + '"', notEquals: ' is not "' + v + '"', min: ' is at least ' + v, max: ' is at most ' + v,
+                return (what === 'the status' ? 'the answer code' : what) + ({ exists: ' is present', missing: ' is missing', equals: ' equals "' + v + '"', notEquals: ' is not "' + v + '"', min: ' is at least ' + v, max: ' is at most ' + v,
                     contains: ' contains "' + v + '"', notContains: ' does not contain "' + v + '"' }[pick(c, 'Op')] || '');
             }
 
@@ -580,10 +628,15 @@
                 var raw = pick(st, 'Body') || '';
                 fetchCurrent(st).then(function (current) {
                     var out = '';
-                    if (raw && current !== null) {
+                    var library = isLibraryOptions(st);
+                    if (raw && (current !== null || library)) {
                         try {
                             var prepared = prepareBody(st, current);
-                            out = diffTable(current, prepared.proposed, JSON.parse(raw));
+                            if (library) {
+                                out = '<div class="aa-meta">Library: <b>' + esc(showHidden(current.LibraryName)) + '</b>. Every option not listed here stays as it is, and so do its folders (' + pick(current.LibraryOptions, 'PathInfos').length + ').</div>';
+                                current = { Id: current.Id, LibraryOptions: current.LibraryOptions };
+                            }
+                            out += diffTable(current, prepared.proposed, JSON.parse(raw));
                         } catch (e) {
                             out = '<div class="aa-warnbox">' + esc(e.message) + '</div>';
                         }
@@ -591,11 +644,11 @@
                     if (raw) {
                         var pretty = raw;
                         try { pretty = JSON.stringify(JSON.parse(raw), null, 2); } catch (e) { }
-                        out += '<details' + (current === null || /^Runs new code/.test(pick(st, 'Warning') || '') ? ' open' : '') + '><summary>Body sent</summary><pre class="aa-json">' + esc(showHidden(pretty)) + '</pre></details>';
+                        out += '<details' + (current === null || /^Runs new code/.test(pick(st, 'Warning') || '') ? ' open' : '') + '><summary>' + (library ? 'What the agent sent' : 'Body sent') + '</summary><pre class="aa-json">' + esc(showHidden(pretty)) + '</pre></details>';
                         var shown = raw;
                         try { shown = JSON.stringify(prepareBody(st, current).proposed); } catch (e) { shown = raw; }
                         if (PLACEHOLDER.test(shown)) {
-                            out += '<div class="aa-cautionbox">The body contains a blanked-out value (such as [redacted-host]) inside some text. Approving would save that placeholder text, because the text around it doesn\'t match what is saved now. Ask for the hosts, paths or usernames scope if the agent needs to edit text that holds such values.</div>';
+                            out += '<div class="aa-cautionbox">The body contains a blanked-out value (such as [redacted-host]) inside a text that was changed, so the saved text can\'t be put back and this can\'t be approved. The agent needs the hosts, paths or usernames scope to edit that text.</div>';
                         }
                     } else {
                         out += '<div class="aa-meta">No body.</div>';
@@ -697,7 +750,13 @@
                                 return fail(label, e.message, 0);
                             }
                             return call(pick(st, 'Method'), pick(st, 'Path'), prepared.body).then(function (r) {
-                                results.push({ Status: r.status, Body: (r.text || '').slice(0, pick(p, 'IsTest') ? 2000000 : 4000) });
+                                if (pick(p, 'IsTest')) {
+                                    // An error answer is a result of the test, not a reason to stop it.
+                                    var large = (r.text || '').length > 2000000;
+                                    results.push({ Status: r.status, Body: large ? '' : r.text, TooLarge: large });
+                                    return next(i + 1);
+                                }
+                                results.push({ Status: r.status, Body: (r.text || '').slice(0, 4000) });
                                 if (!r.ok) { return fail(label, 'Jellyfin answered ' + r.status + (r.text ? ': ' + r.text.slice(0, 300) : ''), r.status); }
                                 return next(i + 1);
                             }, function (err) {
