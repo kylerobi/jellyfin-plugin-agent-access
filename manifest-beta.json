@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.1.0.166",
+        "changelog": "- A running test now shows a progress bar and which step it is on.\n- New: an assistant can propose changing one library setting, such as its language. Every other setting and the library's folders stay as they are.\n- Security: tests could reveal server names and user names from settings, and could be used to guess hidden values. Both are closed.\n- Fixed: tests keep going when one step gets an error, and approving a change to text containing a dollar sign works.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-1.1.0.166/agent-access_1.1.0.166.zip",
+        "checksum": "736e2001f7021cd44223466eec496007",
+        "timestamp": "2026-12-27T00:49:34Z"
+      },
+      {
         "version": "1.1.0.161",
         "changelog": "- A running test now shows a progress bar and which step it is on.",
         "targetAbi": "12.0.0.0",
