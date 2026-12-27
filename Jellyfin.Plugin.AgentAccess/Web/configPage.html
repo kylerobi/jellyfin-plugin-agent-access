@@ -39,6 +39,7 @@
                 #AgentAccessPage .aa-step { margin: .8em 0; padding-left: .8em; border-left: 3px solid rgba(255,255,255,.15); }
                 #AgentAccessPage .aa-cautionbox { margin: .6em 0; padding: .5em .8em; border-radius: var(--aa-round); background: rgba(224,160,48,.12); border: 1px solid var(--aa-warn); }
                 #AgentAccessPage .aa-okbox { margin: .6em 0; padding: .5em .8em; border-radius: var(--aa-round); background: rgba(60,170,110,.12); border: 1px solid rgba(60,170,110,.6); }
+                #AgentAccessPage progress.aa-runbar { display: block; width: 100%; height: .6em; margin: .6em 0 .2em; accent-color: var(--theme-primary-color, #00a4dc); }
                 #AgentAccessPage .aa-call { font-family: monospace; padding: .4em .7em; border-radius: var(--aa-round); background: rgba(0,0,0,.35); overflow-wrap: anywhere; }
                 #AgentAccessPage .aa-call b { color: var(--aa-accent); margin-right: .5em; }
                 #AgentAccessPage pre.aa-json { max-height: 22em; overflow: auto; margin: .5em 0; padding: .6em .8em; border-radius: var(--aa-round); background: rgba(0,0,0,.35); font-size: .85em; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -492,7 +493,7 @@
                     msg.textContent = isScope ? 'Allowing…' : 'Running…'; msg.className = 'aa-msg';
                     var done = isScope
                         ? api('POST', 'Proposals/' + id + '/Approve', { Hours: card.querySelector('.aa-hours') ? parseInt(card.querySelector('.aa-hours').value, 10) : 0, Note: note })
-                        : run(id, note, function (t) { msg.textContent = t; msg.className = 'aa-msg'; });
+                        : run(id, note, function (t) { msg.textContent = t; msg.className = 'aa-msg'; }, pick(p, 'IsTest') ? function (i, n) { showBar(card, i, n); } : null);
                     done.then(function (text) {
                         msg.textContent = typeof text === 'string' ? text : 'Allowed.'; msg.className = 'aa-msg aa-ok';
                         setTimeout(load, 1200);
@@ -508,6 +509,27 @@
                     });
                 });
                 return card;
+            }
+
+            // A progress bar on a running test: filled as each step finishes, and moving (no value) while one is running.
+            function showBar(card, done, total) {
+                var bar = card.querySelector('progress.aa-runbar');
+                if (!bar) {
+                    bar = document.createElement('progress');
+                    bar.className = 'aa-runbar';
+                    card.querySelector('.aa-msg').insertAdjacentElement('beforebegin', bar);
+                }
+                bar.max = total;
+                // A step that is running counts as half done, so the bar never looks stuck at the start.
+                bar.value = done >= total ? total : done + 0.5;
+                bar.title = done >= total ? 'Finished' : 'Running step ' + (done + 1) + ' of ' + total;
+                var label = card.querySelector('.aa-barlabel');
+                if (!label) {
+                    label = document.createElement('div');
+                    label.className = 'aa-meta aa-barlabel';
+                    bar.insertAdjacentElement('afterend', label);
+                }
+                label.textContent = done >= total ? 'Test finished (' + total + ' of ' + total + ' steps).' : 'Running step ' + (done + 1) + ' of ' + total + '…';
             }
 
             function section(label, text) {
@@ -637,8 +659,9 @@
                 return attempt();
             }
 
-            function run(id, note, progress) {
+            function run(id, note, progress, onStep) {
                 progress = progress || function () {};
+                onStep = onStep || function () {};
                 return api('POST', 'Proposals/' + id + '/Approve', { Note: note }).then(function (p) {
                     var steps = stepsOf(p);
                     var results = [];
@@ -652,6 +675,7 @@
                         return report(status, m).then(function () { throw new Error(m); });
                     }
                     function next(i) {
+                        onStep(i, steps.length);
                         if (i >= steps.length) {
                             var last = results[results.length - 1];
                             return report(last.Status, pick(p, 'IsTest') ? '' : (steps.length > 1 ? 'All ' + steps.length + ' steps done.' : last.Body)).then(function () {
