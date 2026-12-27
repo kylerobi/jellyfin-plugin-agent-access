@@ -10,7 +10,7 @@ diagnose and manage it without an administrator API key, a password, or the abil
   replaced in everything an agent reads, whatever its scopes. User and device names become stand-ins (`user-3f9a`,
   `device-0b12`) unless you allow real names.
 - **Every change needs your approval.** An agent can't change anything itself. It sends a *proposal*: one Jellyfin API call, or
-  up to 10 in order. The proposal must say what it runs, why, and which sensitive information it touches. It waits
+  several in order (20 at most, unless you change the limit). The proposal must say what it runs, why, and which sensitive information it touches. It waits
   in the Dashboard until you press **Approve and run**, and then runs from your browser with your own sign-in. The plugin never holds an
   administrator key.
 
