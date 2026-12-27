@@ -51,6 +51,10 @@
                 #AgentAccessPage table.aa-diff th:first-child { width: 28%; }
                 #AgentAccessPage table.aa-diff td:first-child { font-family: monospace; }
                 #AgentAccessPage table.aa-diff .aa-cell { max-height: 12em; overflow: auto; white-space: pre-wrap; }
+                #AgentAccessPage table.aa-diff .aa-lines { max-height: 30em; font-family: monospace; }
+                #AgentAccessPage .aa-lines .aa-add { color: #8fe08a; }
+                #AgentAccessPage .aa-lines .aa-del { color: #ff9a9a; }
+                #AgentAccessPage .aa-lines .aa-gap { border-top: 1px dashed rgba(255,255,255,.2); margin: .4em 0; }
                 #AgentAccessPage table.aa-diff .aa-old { color: #ff9a9a; text-decoration: line-through; }
                 #AgentAccessPage table.aa-diff .aa-new { color: #8fe08a; }
                 #AgentAccessPage .aa-btns { margin-top: .7em; display: flex; flex-wrap: wrap; gap: .5em; align-items: center; }
@@ -331,20 +335,50 @@
             var PLACEHOLDER_ALL = /\[redacted(?:-[a-z]+)?\]/g;
             function hasPlaceholder(v) { return typeof v === 'string' && PLACEHOLDER.test(v); }
 
-            // Puts the real text back where the proposal sends a text with such placeholders. The text around the
-            // placeholders has to match the current text from start to end, so the placeholders stand for what is
-            // really there; if the agent changed the text around them, null is returned and nothing is filled in.
-            function restoreInText(proposed, current) {
+            // One line of the proposal against one line of the current text. Returns the line with the hidden values back in, or
+            // null if anything else on it is different. Whole texts aren't matched at once: browsers refuse patterns that long.
+            function restoreLine(proposed, current) {
                 if (typeof current !== 'string') { return null; }
-                var parts = proposed.split(PLACEHOLDER_ALL);
                 // Never write a dollar sign followed by a brace on this page: Jellyfin takes it for a translation and removes it.
                 var esc2 = function (t) { return t.replace(/[.*+?^{}()|$[\]\\]/g, '\\$&'); };
-                var re;
-                try { re = new RegExp('^' + parts.map(esc2).join('([^\\s"\'<>]+?)') + '$'); } catch (e) { return null; }
-                var m = re.exec(current);
+                var m;
+                try { m = new RegExp('^' + proposed.split(PLACEHOLDER_ALL).map(esc2).join('([^\\s"\'<>]+?)') + '$').exec(current); } catch (e) { return null; }
                 if (!m) { return null; }
                 var i = 0;
                 return proposed.replace(PLACEHOLDER_ALL, function () { i++; return m[i]; });
+            }
+
+            // Puts the real text back where the proposal sends a text with such placeholders. The text around the
+            // placeholders has to match the current text from start to end, so the placeholders stand for what is
+            // really there; if the agent changed the text around them, null is returned and nothing is filled in.
+            // In custom CSS only the line with the placeholder has to be unchanged, so other rules can be added or edited.
+            function restoreInText(proposed, current, isCss) {
+                if (typeof current !== 'string') { return null; }
+                var want = proposed.split('\n');
+                var have = current.split('\n');
+                var out = want.length === have.length ? want.map(function (line, i) {
+                    return hasPlaceholder(line) ? restoreLine(line, have[i]) : (line === have[i] ? line : null);
+                }) : [null];
+                if (out.indexOf(null) < 0) { return out.join('\n'); }
+                return isCss ? restoreInCss(want, have) : null;
+            }
+
+            function restoreInCss(want, have) {
+                var used = {};
+                var out = want.map(function (line, i) {
+                    if (!hasPlaceholder(line)) { return line; }
+                    // A backslash at the end of the line above would make this line part of a text that starts there.
+                    if (i > 0 && /\\\r?$/.test(want[i - 1])) { return null; }
+                    var found = have.map(function (h) { return restoreLine(line, h); }).filter(function (x) { return x !== null; });
+                    var different = found.filter(function (x) { return x !== found[0]; }).length > 0;
+                    if (!different) { return found.length ? found[0] : null; }
+                    // The same line with different hidden values: only clear when every one of them is still there, in order.
+                    if (want.filter(function (x) { return x === line; }).length !== found.length) { return null; }
+                    var n = used['=' + line] || 0;
+                    used['=' + line] = n + 1;
+                    return found[n];
+                });
+                return out.indexOf(null) < 0 ? out.join('\n') : null;
             }
 
             // Puts the server's current value back wherever the proposal sends a redaction marker.
@@ -357,7 +391,7 @@
                     if (isMarker(proposed[k])) {
                         if (cur === undefined) { missing.push(here.slice(1)); } else { proposed[k] = cur; }
                     } else if (hasPlaceholder(proposed[k])) {
-                        var back = restoreInText(proposed[k], cur);
+                        var back = restoreInText(proposed[k], cur, here === '.CustomCss');
                         if (back === null) { missing.push(here.slice(1)); } else { proposed[k] = back; }
                     } else {
                         restoreSecrets(proposed[k], cur, here, missing);
@@ -446,6 +480,38 @@
                 return { body: JSON.stringify(proposed), proposed: proposed };
             }
 
+            // For a long text such as custom CSS: only the lines that change, with their line numbers. Null when it isn't long.
+            function lineChanges(before, after) {
+                if (typeof before !== 'string' || typeof after !== 'string') { return null; }
+                var a = before.split('\n'), b = after.split('\n');
+                if (a.length < 15 && b.length < 15) { return null; }
+                var start = 0, endA = a.length, endB = b.length;
+                while (start < endA && start < endB && a[start] === b[start]) { start++; }
+                while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
+                var n = endA - start, m = endB - start;
+                if (n * m > 9000000) { return null; }
+                // Longest common run of lines, so that several separate edits each show on their own.
+                var w = m + 1, t = new Uint16Array((n + 1) * w), i, j;
+                for (i = n - 1; i >= 0; i--) {
+                    for (j = m - 1; j >= 0; j--) {
+                        t[i * w + j] = a[start + i] === b[start + j] ? t[(i + 1) * w + j + 1] + 1 : Math.max(t[(i + 1) * w + j], t[i * w + j + 1]);
+                    }
+                }
+                var out = [], removed = 0, added = 0, last = null;
+                var line = function (kind, no, text) {
+                    if (last !== null && last !== kind + (no - 1)) { out.push('<div class="aa-gap"></div>'); }
+                    last = kind + no;
+                    out.push('<div class="' + (kind === '+' ? 'aa-add' : 'aa-del') + '">' + kind + ' ' + no + '&nbsp; ' + esc(showHidden(text)) + '</div>');
+                };
+                i = 0; j = 0;
+                while (i < n || j < m) {
+                    if (i < n && j < m && a[start + i] === b[start + j]) { i++; j++; last = last === null ? null : 'x'; continue; }
+                    if (i < n && (j >= m || t[(i + 1) * w + j] >= t[i * w + j + 1])) { line('-', start + i + 1, a[start + i]); removed++; i++; }
+                    else { line('+', start + j + 1, b[start + j]); added++; j++; }
+                }
+                return '<div class="aa-meta">' + added + (added === 1 ? ' line' : ' lines') + ' added, ' + removed + ' removed. Everything else stays as it is.</div><div class="aa-cell aa-lines">' + out.join('') + '</div>';
+            }
+
             function diffTable(current, proposed, rawProposed) {
                 var a = flatten(current, '', {});
                 var b = flatten(proposed, '', {});
@@ -454,6 +520,8 @@
                 var rows = keys.filter(function (k) { return JSON.stringify(a[k]) !== JSON.stringify(b[k]); }).map(function (k) {
                     var oldV = k in a ? JSON.stringify(a[k]) : '(not set)';
                     var newV = k in b ? JSON.stringify(b[k]) : '(removed)';
+                    var lines = lineChanges(a[k], b[k]);
+                    if (lines) { return '<tr><td>' + esc(showHidden(k)) + '</td><td colspan="2">' + lines + '</td></tr>'; }
                     return '<tr><td>' + esc(showHidden(k)) + '</td><td class="aa-old"><div class="aa-cell">' + esc(showHidden(oldV)) + '</div></td><td class="aa-new"><div class="aa-cell">' + esc(showHidden(newV)) + '</div></td></tr>';
                 });
                 var kept = Object.keys(hidden).filter(function (k) { return isMarker(hidden[k]); }).length;
@@ -904,7 +972,7 @@
                         var shown = raw;
                         try { shown = JSON.stringify(prepareBody(st, current).proposed); } catch (e) { shown = raw; }
                         if (PLACEHOLDER.test(shown)) {
-                            out += '<div class="aa-cautionbox">The body contains a blanked-out value (such as [redacted-host]) inside a text that was changed, so the saved text can\'t be put back and this can\'t be approved. The agent needs the hosts, paths or usernames scope to edit that text.</div>';
+                            out += '<div class="aa-cautionbox">The body contains a blanked-out value (such as [redacted-host]) inside a text that was changed, so the saved text can\'t be put back and this can\'t be approved. The agent has to send the line it is on unchanged (in custom CSS) or the whole text unchanged (anywhere else), or it needs the hosts, paths or usernames scope to edit that text.</div>';
                         }
                     } else {
                         out += '<div class="aa-meta">No body.</div>';
