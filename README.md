@@ -29,6 +29,7 @@ diagnose and manage it without an administrator API key, a password, or the abil
 - [API reference with real responses](#api-reference-with-real-responses)
 - [Errors](#errors)
 - [Instructions to give an AI assistant](#instructions-to-give-an-ai-assistant)
+- [Compatibility](#compatibility)
 - [Security measures](#security-measures)
 - [Build](#build)
 
@@ -978,6 +979,13 @@ You can reach the Jellyfin server only through the `agent-access` command (Agent
   instead of trying another way around it.
 - After the administrator approves, read GET /Proposals/{id} to confirm the result.
 ```
+
+## Compatibility
+
+- **Required:** Jellyfin 12 or newer. No other plugin is needed.
+- **Optional plugins:** none are needed, but it can read and propose changes to other plugins' settings. Each plugin's settings are listed on the **Plugin settings** tab and are readable only when ticked. Plugins that store email addresses ([Account Requests](https://github.com/kylerobi/jellyfin-plugin-account-requests), [Password Reset](https://github.com/kylerobi/jellyfin-plugin-password-reset), [Email Hub](https://github.com/kylerobi/jellyfin-plugin-email-hub)) have their contact fields hidden as well.
+- **Works with:** any AI assistant or script that can send an HTTP request with a header. The optional locked install is for Linux hosts.
+- **Tested with:** Jellyfin 12.4 in Docker with a demo server, token creation, every read scope, proposals (single and multi-step), threads, tests, plugin installs, scheduled tasks and the restart warning; and on a real server in daily use. The screenshots here come from a demo server with made-up data. Not tested: Jellyfin before 12, a reverse proxy that doesn't pass the client's address on (see "Behind a reverse proxy" below).
 
 ## Security measures
 
