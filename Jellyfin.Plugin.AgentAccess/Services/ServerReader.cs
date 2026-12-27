@@ -153,10 +153,13 @@ public class ServerReader
     /// <param name="risk">What <see cref="CodeRisk"/> said about the call. "Allow plugin installs" covers only the
     /// install and repository risks, not, say, an ffmpeg path sent in the same /System/Configuration body.</param>
     public static bool CodeChangeAllowed(Configuration.PluginConfiguration c, string method, string path, string? risk) =>
-        c.AllowCodeChanges || (c.AllowPluginInstalls && IsPluginInstall(method, path) && (risk is null || IsInstallRisk(risk)));
+        c.AllowCodeChanges || (c.AllowPluginInstalls && (risk == UpdateRisk || (IsPluginInstall(method, path) && (risk is null || IsInstallRisk(risk)))));
 
     public const string InstallRisk = "Installs plugins or changes where plugins are downloaded from. A plugin runs with full control of the server.";
     public const string RepositoryRisk = "Adds or changes a plugin repository. Plugins installed from it run with full control of the server.";
+
+    /// <summary>Running Jellyfin's own "Update Plugins" task, by its call or as a job.</summary>
+    public const string UpdateRisk = "Updates every plugin that has a newer version. Plugins run with full control of the server.";
 
     public static bool IsInstallRisk(string risk) => risk == InstallRisk || risk == RepositoryRisk;
 
@@ -639,6 +642,28 @@ public class ServerReader
 
     private static readonly System.Text.RegularExpressions.Regex PluginPath = new(@"(?i)^/plugins/([0-9a-f\-]{32,36})(/|$)");
 
+    /// <summary>What <see cref="CodeRisk"/> says about a job that runs a scheduled task, or null.</summary>
+    public string? JobRisk(LongJob job) => job.Kind == JobRunner.RunTask ? CodeRisk("POST", "/ScheduledTasks/Running/" + job.TargetId, string.Empty) : null;
+
+    /// <summary>
+    /// <see cref="ChangePolicy.Sensitive"/>, except when a user's policy only repeats the sign-in providers that are set now.
+    /// Jellyfin requires both in every policy, so warning each time would teach people to ignore it.
+    /// </summary>
+    public string? SensitiveRisk(string method, string path, string body)
+    {
+        var said = ChangePolicy.Sensitive(method, path, body);
+        var m = global::System.Text.RegularExpressions.Regex.Match(ChangePolicy.Normalise(ChangePolicy.Split(path).Path), @"(?i)^/Users/([0-9a-f\-]{32,36})/Policy$");
+        if (said is null || !m.Success || !Guid.TryParse(m.Groups[1].Value, out var id) || _users.GetUserById(id) is not { } user)
+        {
+            return said;
+        }
+
+        var now = _users.GetUserDto(user, string.Empty).Policy;
+        var node = ChangePolicy.Parse(body);
+        bool Same(string key, string? current) => ChangePolicy.ValuesOf(node, key).All(v => v?.ToString() is { } s && (s == current || s.StartsWith("__REDACTED", StringComparison.Ordinal)));
+        return Same("AuthenticationProviderId", now?.AuthenticationProviderId) && Same("PasswordResetProviderId", now?.PasswordResetProviderId) ? null : said;
+    }
+
     /// <summary>
     /// Says why a call could run new code on the server or in people's browsers, or make someone an administrator.
     /// These are refused unless the administrator allowed them in Settings, and always carry a warning.
@@ -666,7 +691,7 @@ public class ServerReader
         if (run.Success && method == "POST"
             && _tasks.ScheduledTasks.FirstOrDefault(x => string.Equals(x.Id, run.Groups[1].Value.Replace("-", string.Empty, StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase))?.ScheduledTask.Key == "PluginUpdates")
         {
-            return "Updates every plugin that has a newer version. Plugins run with full control of the server.";
+            return UpdateRisk;
         }
 
         var node = ChangePolicy.Parse(body);

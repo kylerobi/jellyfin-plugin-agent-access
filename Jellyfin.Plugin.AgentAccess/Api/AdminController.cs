@@ -535,6 +535,11 @@ public class AdminController : ControllerBase
             return Conflict(new { error = refusal });
         }
 
+        if (_reader.JobRisk(p.Job!) is { } risk && !ServerReader.CodeChangeAllowed(Config, "POST", string.Empty, risk))
+        {
+            return Conflict(new { error = risk + " Proposals like this are turned off in Settings." });
+        }
+
         var running = _store.Transition(p.Id, ProposalStatus.Pending, x =>
         {
             x.Status = ProposalStatus.Running;

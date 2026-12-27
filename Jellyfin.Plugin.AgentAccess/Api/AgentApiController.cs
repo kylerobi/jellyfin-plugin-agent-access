@@ -557,7 +557,7 @@ public class AgentApiController : ControllerBase
             var codeRisk = refusal is null ? _reader.CodeRisk(method, path, json) : null;
             if (refusal is null && codeRisk is not null && !ServerReader.CodeChangeAllowed(config, method, path, codeRisk))
             {
-                var install = ServerReader.IsPluginInstall(method, path) && ServerReader.IsInstallRisk(codeRisk);
+                var install = codeRisk == ServerReader.UpdateRisk || (ServerReader.IsPluginInstall(method, path) && ServerReader.IsInstallRisk(codeRisk));
                 refusal = codeRisk + " Proposals like this are turned off (Agent Access → Settings).";
                 refusalCode = install ? "plugin_installs_disabled" : "code_changes_disabled";
                 refusalSetting = install
@@ -642,7 +642,7 @@ public class AgentApiController : ControllerBase
                     : codeRisk is not null ? "Runs new code or grants full control: " + codeRisk + " Read the whole body below before approving."
                     : harm is not null ? "Destructive: " + harm
                     : resetRisk is not null ? resetRisk
-                    : ChangePolicy.Sensitive(method, path, json) is { } sensitive ? sensitive
+                    : _reader.SensitiveRisk(method, path, json) is { } sensitive ? sensitive
                     : ChangePolicy.Warn(method, path),
             });
         }
@@ -961,6 +961,13 @@ public class AgentApiController : ControllerBase
         {
             _audit.Add(t.Name, t.Id, "propose", $"job: refused ({refusal})", "denied", from);
             return Bad(refusal);
+        }
+
+        if (_reader.JobRisk(job) is { } jobRisk && !ServerReader.CodeChangeAllowed(config, "POST", string.Empty, jobRisk))
+        {
+            _audit.Add(t.Name, t.Id, "propose", $"job: refused ({jobRisk})", "denied", from);
+            return BadRequest(AgentError.Make("plugin_installs_disabled", jobRisk + " Proposals like this are turned off (Agent Access → Settings).",
+                AgentError.SettingsPage + " → Settings → Allow proposals that install or update plugins and change plugin repositories"));
         }
 
         if (_store.PendingCount(t.Id) >= Math.Max(1, config.MaxPendingPerToken))
