@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "2.0.1.0",
+        "changelog": "- New: an assistant can ask for the details of a health check or a finished change. The request shows under Waiting for you with the exact text, which you can edit before you press Approve and share.\n- Assistants are told to include a direct link to this page whenever they ask you to approve something.\n",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/v2.0.1/agent-access_2.0.1.0.zip",
+        "checksum": "a589bd8c71fb0f2e2da81ffce8f445ae",
+        "timestamp": "2026-12-27T09:49:04Z"
+      },
+      {
         "version": "2.0.0.0",
         "changelog": "- New: an assistant can change settings by name without seeing your current values. The server checks that Jellyfin still works, puts the old values back if it doesn't, and you can undo a change for 30 days.\n- New: network changes are undone after 5 minutes unless you press Keep.\n- New: ready-made health checks, library scans and scheduled tasks, with progress and a stop button.\n- New: Hide everything, for a token that can work without getting any information about your server.\n- New: title refresh for shows with untranslated titles, changes to one library setting at a time, and a progress bar on tests.\n- Approval cards show only the lines that change in long texts such as custom CSS, and warn about sign-in and library folder changes.\n- Security: tests could reveal server and user names from settings, and could be used to guess hidden values. Both are closed.\n- Fixed: changes to a long custom CSS with a hidden address failed.\n- Running Jellyfin's Update Plugins task now needs the setting that allows plugin installs.\n",
         "targetAbi": "12.0.0.0",
