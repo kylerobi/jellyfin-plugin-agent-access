@@ -280,7 +280,7 @@ The **Audit log** records every request, refusal, proposal and decision, with th
 | Most waiting proposals per token | 20 | Above this, new proposals are refused. |
 | Keep the audit log for | 30 days | |
 | Warn people before a restart | 30 seconds | On-screen warning to everyone signed in before an approved restart. 0 restarts at once. |
-| Wrong tokens before an address is locked out | 10 | Counted over 10 minutes; the lockout lasts 15 minutes. |
+| Wrong tokens before an address is locked out | 10 | Counted over 10 minutes; the lockout lasts 15 minutes. Revoked tokens count too. Expired tokens count only past the requests-per-minute limit. |
 | Allow plugin installs and repositories | off | Installing or updating catalog plugins and changing the plugin repository list, without allowing the other code-running changes. |
 | Allow code-running proposals | off | Plugin installs, plugin repositories, Branding CSS and login text, script/CSS/HTML plugins (JavaScript Injector, Custom Tabs and similar), making a user an administrator. |
 | Allow destructive proposals | off | Any DELETE, shutdown, `/delete`, `/remove`, `/uninstall`, disabling a user. |

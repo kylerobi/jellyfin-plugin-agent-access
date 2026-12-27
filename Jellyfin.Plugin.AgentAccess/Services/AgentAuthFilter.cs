@@ -205,9 +205,10 @@ public class AgentAuthFilter : IAsyncAuthorizationFilter, IAsyncActionFilter
 
         if (refusal is not null)
         {
-            // A revoked token counts toward the lockout. An expired one doesn't: the secret was right, it just ran out, and an
-            // agent that hasn't noticed yet shouldn't lock itself out.
-            if (status == 401 && code != "token_expired")
+            // A revoked token counts toward the lockout. An expired one doesn't at a normal pace: the secret was right, it just
+            // ran out, and an agent that hasn't noticed yet shouldn't lock itself out. Past its per-minute limit it does count,
+            // so an old token can't be used to flood the server or push other entries out of the audit log.
+            if (status == 401 && (code != "token_expired" || !_limiter.TryHit(token.Id, Math.Max(1, config.RequestsPerMinute))))
             {
                 _limiter.Fail(from, config.FailedAttemptsBeforeLockout);
             }
