@@ -171,7 +171,9 @@ once more that the port is free and the certificate opens, and puts the old sett
 new settings, start it again: the old ones are then put back. See
 [Getting back in by hand](#getting-back-in-by-hand) if even that doesn't help.
 
-A plugin that makes restarts wait until nobody is watching holds these restarts too.
+With [Restart When Idle](https://github.com/kylerobi/jellyfin-plugin-restart-when-idle) installed, **Restart Jellyfin now** waits until nobody
+is streaming, and the 5 minutes start after that restart. The restart that undoes a change nobody kept never waits, because
+you may be locked out: it cuts off anyone who is streaming.
 
 A long job, such as a library scan, shows a progress bar and a **Stop** button here while it runs. You can close the page.
 
@@ -1209,7 +1211,7 @@ If you need a detail, ask the administrator to share it.
 - **Required:** Jellyfin 12 or newer. No other plugin is needed.
 - **Optional plugins:** none are needed, but it can read and propose changes to other plugins' settings. Each plugin's settings are listed on the **Plugin settings** tab and are readable only when ticked. Plugins that store email addresses ([Account Requests](https://github.com/kylerobi/jellyfin-plugin-account-requests), [Password Reset](https://github.com/kylerobi/jellyfin-plugin-password-reset), [Email Hub](https://github.com/kylerobi/jellyfin-plugin-email-hub)) have their contact fields hidden as well.
 - **Works with:** any AI assistant or script that can send an HTTP request with a header. The optional locked install is for Linux hosts.
-- **Tested with:** Jellyfin 12.4 in Docker with a demo server, token creation, every read scope, proposals (single and multi-step), threads, tests, plugin installs, scheduled tasks and the restart warning; user permissions and preferences, task schedules, library scans and jobs that stop by themselves, network changes with Keep, undo after 5 minutes and a failed start; settings by name on nearly every server, library and transcoding setting, and on 44 plugins with 46 installed together (among them Intro Skipper, Jellyfin Enhanced, JavaScript Injector, File Transformation, Streamyfin, Webhook, TheTVDB, TMDb Box Sets, AniDB, LDAP and Open Subtitles). Plugins that keep only lists of entries, such as SSO, Trakt and Simkl, run alongside it but have nothing to change by name; and on a real server in daily use. The screenshots here come from a demo server with made-up data. Not tested: Jellyfin before 12, turning on HTTPS by proposal, real graphics cards, a reverse proxy that doesn't pass the client's address on (see "Behind a reverse proxy" below).
+- **Tested with:** Jellyfin 12.4 in Docker with a demo server, token creation, every read scope, proposals (single and multi-step), threads, tests, plugin installs, scheduled tasks and the restart warning; user permissions and preferences, task schedules, library scans and jobs that stop by themselves, network changes with Keep, undo after 5 minutes and a failed start; settings by name on nearly every server, library and transcoding setting, and on 44 plugins with 46 installed together (among them Intro Skipper, Jellyfin Enhanced, JavaScript Injector, File Transformation, Streamyfin, Webhook, TheTVDB, TMDb Box Sets, AniDB, LDAP and Open Subtitles). Plugins that keep only lists of entries, such as SSO, Trakt and Simkl, run alongside it but have nothing to change by name; and on a real server in daily use. The screenshots here come from a demo server with made-up data. Tested next to Restart When Idle with a paused video open. Not tested: Jellyfin before 12, turning on HTTPS by proposal, real graphics cards, a reverse proxy that doesn't pass the client's address on (see "Behind a reverse proxy" below).
 
 ## Security measures
 

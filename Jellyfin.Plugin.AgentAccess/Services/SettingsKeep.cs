@@ -1,6 +1,8 @@
 using System.Text.Json;
 using MediaBrowser.Common.Net;
 using Jellyfin.Plugin.AgentAccess.Data;
+using MediaBrowser.Controller;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.AgentAccess.Services;
@@ -190,6 +192,12 @@ public partial class SettingsRunner
         }
     }
 
+    /// <summary>
+    /// Jellyfin's own system manager. The Restart When Idle plugin puts itself in its place so that restarts wait for streams to
+    /// end, a paused video included, and keeps the original under this key.
+    /// </summary>
+    private ISystemManager Unheld() => _services.GetKeyedService<ISystemManager>("RestartWhenIdle.Original") ?? _system;
+
     /// <summary>Puts back everything the proposal changed, and restarts Jellyfin when the new values were already in use.</summary>
     private bool PutBackNetwork(Guid id, string why, string? by, bool rescued = false)
     {
@@ -249,7 +257,8 @@ public partial class SettingsRunner
         if (restart)
         {
             _logger.LogWarning("Restarting Jellyfin to use the old network settings again");
-            _system.Restart();
+            // The administrator may be locked out, so nothing may hold this one up. Pressing Undo shows that they aren't.
+            (by is null ? Unheld() : _system).Restart();
         }
 
         return back;

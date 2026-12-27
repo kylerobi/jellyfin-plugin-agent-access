@@ -97,11 +97,12 @@ public partial class SettingsRunner
     private readonly IUserManager _users;
     private readonly ITaskManager _tasks;
     private readonly ISystemManager _system;
+    private readonly IServiceProvider _services;
     private readonly ILogger<SettingsRunner> _logger;
     private readonly SemaphoreSlim _one = new(1, 1);
     private readonly string _undoFolder;
 
-    public SettingsRunner(AccessStore store, AuditLog audit, ServerReader reader, ServerHealth health, IServerApplicationHost host, IServerConfigurationManager config, ILibraryManager library, IPluginManager plugins, IProviderManager providers, ILocalizationManager localization, IMediaEncoder encoder, IXmlSerializer xml, IUserManager users, ITaskManager tasks, ISystemManager system, ILogger<SettingsRunner> logger)
+    public SettingsRunner(AccessStore store, AuditLog audit, ServerReader reader, ServerHealth health, IServerApplicationHost host, IServerConfigurationManager config, ILibraryManager library, IPluginManager plugins, IProviderManager providers, ILocalizationManager localization, IMediaEncoder encoder, IXmlSerializer xml, IUserManager users, ITaskManager tasks, ISystemManager system, ILogger<SettingsRunner> logger, IServiceProvider services)
     {
         _store = store;
         _audit = audit;
@@ -118,6 +119,7 @@ public partial class SettingsRunner
         _users = users;
         _tasks = tasks;
         _system = system;
+        _services = services;
         _logger = logger;
         _undoFolder = Path.Combine(store.DataFolder, "undo");
     }

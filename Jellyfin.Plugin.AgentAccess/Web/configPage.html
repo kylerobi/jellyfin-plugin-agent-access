@@ -632,6 +632,14 @@
                 });
             }
 
+            // The Restart When Idle plugin makes restarts wait until nobody is streaming. Then nobody needs a warning from here.
+            var HELD = 'Waiting for Restart When Idle: Jellyfin restarts once nobody has been streaming for a minute. To restart sooner, open Dashboard → Restart When Idle.';
+            function restartIsHeld() {
+                return call('GET', '/Plugins/acec5daf9f9c442da8b0b2ed75a30a9d/Configuration').then(function (r) {
+                    return call('GET', '/RestartWhenIdle').then(function (s) { return r.ok && s.ok && !!r.json && pick(r.json, 'HoldRestarts') !== false; });
+                }).catch(function () { return false; });
+            }
+
             $('RunningList').addEventListener('click', function (ev) {
                 var b = ev.target.closest('button[data-id]');
                 if (!b) { return; }
@@ -653,10 +661,12 @@
                     tell('Putting the old settings back…');
                     done = api('POST', path + 'Undo').then(function () { return wait(4000); });
                 } else {
-                    done = restartWarningSeconds().then(function (sec) { return warnBeforeRestart(sec, tell); })
+                    var held = false;
+                    done = restartIsHeld().then(function (h) { held = h; return h ? 0 : restartWarningSeconds(); }).then(function (sec) { return warnBeforeRestart(sec, tell); })
                         .then(function () { return call('POST', '/System/Restart'); })
                         .then(function (r) {
                             if (!r.ok) { throw new Error('Jellyfin answered ' + r.status + '.'); }
+                            if (held) { tell(HELD + ' The 5 minutes to press Keep start after that restart.'); return wait(15000); }
                             tell('Restarting Jellyfin. If this page doesn\'t come back, open the Dashboard at the new address and press Keep there.');
                             return wait(6000);
                         })
@@ -965,6 +975,7 @@
                     var steps = stepsOf(p);
                     var results = [];
                     var restarted = false;
+                    var heldNote = '';
                     function report(status, body) {
                         var send = function () { return api('POST', 'Proposals/' + id + '/Result', { Status: status, Body: body, Steps: results }); };
                         return restarted ? reportWhenBack(send, progress) : send();
@@ -977,14 +988,17 @@
                         onStep(i, steps.length);
                         if (i >= steps.length) {
                             var last = results[results.length - 1];
-                            return report(last.Status, pick(p, 'IsTest') ? '' : (steps.length > 1 ? 'All ' + steps.length + ' steps done.' : last.Body)).then(function () {
-                                return pick(p, 'IsTest') ? 'Test done. What was sent back is in History.' : 'Done (' + (steps.length > 1 ? steps.length + ' steps' : last.Status) + ').';
+                            return report(last.Status, pick(p, 'IsTest') ? '' : (steps.length > 1 ? 'All ' + steps.length + ' steps done.' + (heldNote && ' ' + heldNote) : heldNote || last.Body)).then(function () {
+                                return pick(p, 'IsTest') ? 'Test done. What was sent back is in History.' : 'Done (' + (steps.length > 1 ? steps.length + ' steps' : last.Status) + ').' + (heldNote && ' ' + heldNote);
                             });
                         }
                         var st = steps[i];
                         var label = steps.length > 1 ? 'Step ' + (i + 1) + ': ' : '';
                         var before = isRestart(st)
-                            ? restartWarningSeconds().then(function (sec) { return warnBeforeRestart(sec, progress); }).then(function () { progress('Restarting Jellyfin…'); restarted = true; })
+                            ? restartIsHeld().then(function (h) {
+                                if (h) { heldNote = HELD; return null; }
+                                return restartWarningSeconds().then(function (sec) { return warnBeforeRestart(sec, progress); }).then(function () { progress('Restarting Jellyfin…'); restarted = true; });
+                            })
                             : Promise.resolve();
                         return before.then(function () { return fetchCurrent(st); }).then(function (current) {
                             var prepared;
