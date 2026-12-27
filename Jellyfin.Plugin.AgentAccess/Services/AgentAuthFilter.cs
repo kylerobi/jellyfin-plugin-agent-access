@@ -205,7 +205,9 @@ public class AgentAuthFilter : IAsyncAuthorizationFilter, IAsyncActionFilter
 
         if (refusal is not null)
         {
-            if (status == 401)
+            // A revoked token counts toward the lockout. An expired one doesn't: the secret was right, it just ran out, and an
+            // agent that hasn't noticed yet shouldn't lock itself out.
+            if (status == 401 && code != "token_expired")
             {
                 _limiter.Fail(from, config.FailedAttemptsBeforeLockout);
             }
