@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "2.0.1.195",
+        "changelog": "- The sign-in inside IPTV addresses is now always hidden from agents: in playlist, feed and TV guide settings, and in the addresses of streams in the logs.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/beta-2.0.1.195/agent-access_2.0.1.195.zip",
+        "checksum": "6762225fb18aff516104298c260a7bc1",
+        "timestamp": "2026-12-29T21:31:24Z"
+      },
+      {
         "version": "2.0.0.191",
         "changelog": "- New: an assistant can ask for the details of a health check or a finished change. The request shows under Waiting for you with the exact text, which you can edit before you press Approve and share.\n- Assistants are told to include a direct link to this page whenever they ask you to approve something.",
         "targetAbi": "12.0.0.0",
