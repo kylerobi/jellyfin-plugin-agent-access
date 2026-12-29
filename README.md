@@ -322,6 +322,7 @@ changes. No scope turns this off.
 | What | Shown as |
 | --- | --- |
 | Passwords, PINs, API keys, tokens, client secrets, private and license keys, JWTs, cookies, `Authorization` headers, `user:pass@` and `token@` in URLs, one-time link secrets (after `#`, or `token=`/`code=` in a query) | `__REDACTED:secret, set, 35 chars__` in settings, `[redacted]` in text |
+| Sign-ins in IPTV and other stream addresses: the whole address of a saved playlist, feed or TV guide, the path of a stream or playlist file, and `username=` or `mac=` in a query | `__REDACTED:stream address, set__` in settings, `http://host/[redacted]` in text |
 | Email addresses (also written as `%40`, `%2540`, `&#64;`, `&#x40;` or `\u0040`) | `__REDACTED:email, valid__` in settings, `[redacted-email]` in text |
 | IP addresses (except loopback and the standard private ranges such as `192.168.0.0/16`) | `__REDACTED:ip, valid__` in settings, `[redacted-ip]` in text |
 
@@ -330,7 +331,7 @@ And unless the token has the matching scope:
 | What | Without the scope | Scope |
 | --- | --- | --- |
 | User names, user ids, device names | `user-3f9a`, `__REDACTED:user id, user-3f9a__`, `device-0b12` | `usernames` / `users` |
-| Service URLs on private hosts | `__REDACTED:url, http, port 5055, path /seerr, host is an IP__` (long path parts, which are often keys, show as `…`) | `hosts` |
+| Service URLs on private hosts | `__REDACTED:url, http, port 5055, path /seerr, host is an IP__` (long parts, and all but the first in a deeper path, show as `…`) | `hosts` |
 | Mail, directory and other server host names | `__REDACTED:host, set__` | `hosts` |
 | File and folder paths | `[data-folder]`, `[log-folder]`, `[library:Movies]/…` in text; `__REDACTED:path, set__` in settings | `paths` |
 
