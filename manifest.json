@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "2.0.2.0",
+        "changelog": "Sign-ins inside IPTV playlists, TV guides, feeds and other stream addresses are now hidden from agents. The settings page offers to install the Tabs and Menus plugin when it is missing, or to replace Custom Tabs with it and keep your tabs and settings. This plugin works without it too.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/kylerobi/jellyfin-plugin-agent-access/releases/download/v2.0.2/agent-access_2.0.2.0.zip",
+        "checksum": "ce998b3e9c5d064c686d5c51bc5f9c1f",
+        "timestamp": "2026-12-30T07:14:18Z"
+      },
+      {
         "version": "2.0.1.0",
         "changelog": "- New: an assistant can ask for the details of a health check or a finished change. The request shows under Waiting for you with the exact text, which you can edit before you press Approve and share.\n- Assistants are told to include a direct link to this page whenever they ask you to approve something.\n",
         "targetAbi": "12.0.0.0",
