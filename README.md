@@ -284,7 +284,7 @@ The **Audit log** records every request, refusal, proposal and decision, with th
 | Warn people before a restart | 30 seconds | On-screen warning to everyone signed in before an approved restart. 0 restarts at once. |
 | Wrong tokens before an address is locked out | 10 | Counted over 10 minutes; the lockout lasts 15 minutes. Revoked tokens count too. Expired tokens count only past the requests-per-minute limit. |
 | Allow plugin installs and repositories | off | Installing or updating catalog plugins and changing the plugin repository list, without allowing the other code-running changes. |
-| Allow code-running proposals | off | Plugin installs, plugin repositories, Branding CSS and login text, script/CSS/HTML plugins (JavaScript Injector, Custom Tabs and similar), making a user an administrator. |
+| Allow code-running proposals | off | Plugin installs, plugin repositories, Branding CSS and login text, script/CSS/HTML plugins (JavaScript Injector, Tabs and Menus and similar), making a user an administrator. |
 | Allow destructive proposals | off | Any DELETE, shutdown, `/delete`, `/remove`, `/uninstall`, disabling a user. |
 | Also never allow proposals to these API paths | empty | Extra blocked path prefixes, one per line. |
 
@@ -673,7 +673,7 @@ The responses below come from a test server. Long ones are shortened with `…`.
 ```json
 [
   {
-    "Name": "Custom Tabs",
+    "Name": "Tabs and Menus",
     "Id": "fbacd0b6-fd46-4a05-b0a4-2045d6a135b0",
     "Category": "General",
     "Overview": "Add, reorder and restyle tabs in the Jellyfin web client.",
