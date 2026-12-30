@@ -74,3 +74,7 @@ Jellyfin shows each version's `changelog` in its plugin catalog, so people can s
 - **Release:** pass `inputs[changelog]` to the Publish release button. Left blank, `scripts/changelog.py` lists the commits since the last release that changed the plugin's source (docs, workflow and manifest commits are left out).
 - **Beta:** the commits on `beta` that aren't on `main` yet are listed the same way.
 - A commit whose subject doesn't suit users can carry its own text as one or more `Changelog: ...` lines in its message; `Changelog: none` leaves it out.
+
+## Tabs and Menus notice
+
+The settings page starts with a notice that asks for the Tabs and Menus plugin (`needsTabsAndMenus`). Every plugin of the catalog has the same block; its source is `docs/needs-tabs-and-menus.html` in jellyfin-plugin-tabs-and-menus. Change it there first, then copy it.

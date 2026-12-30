@@ -72,6 +72,8 @@ diagnose and manage it without an administrator API key, a password, or the abil
 
 Requires Jellyfin 12.
 
+**Tabs and Menus:** Agent Access is meant to run together with [Tabs and Menus](https://github.com/kylerobi/jellyfin-plugin-tabs-and-menus). If that plugin is missing, the settings page offers to install it; if you still have Custom Tabs, it offers to replace it and keeps your tabs and settings. Agent Access works without it too.
+
 ## Set up a token
 
 1. On the **Tokens** tab, press **New token**. Give it a name, an expiry, the scopes it needs and, ideally, the one IP

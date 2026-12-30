@@ -8,6 +8,100 @@
 <div id="AgentAccessPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-select,emby-checkbox">
     <div data-role="content">
         <div class="content-primary">
+            <!-- Asks for the Tabs and Menus plugin when it isn't there. Same block in every plugin of the catalog; its source is
+                 docs/needs-tabs-and-menus.html in jellyfin-plugin-tabs-and-menus. Paste it at the top of the settings page, inside
+                 its content-primary element, and set data-plugin to the plugin's name. -->
+            <div class="needsTabsAndMenus" data-plugin="Agent Access" role="status" hidden style="border:1px solid #096b48;border-radius:.6em;padding:1em 1.2em;margin:0 0 1.5em;background:rgba(9,107,72,.18);"></div>
+            <script>
+            (function () {
+                var id = 'fbacd0b6fd464a05b0a42045d6a135b0';
+                var first = [2, 0, 0, 293]; // before this it was called Custom Tabs
+                var plain = function (guid) { return String(guid || '').replace(/-/g, '').toLowerCase(); };
+                var isNew = function (version) {
+                    var parts = String(version || '').split('.').map(Number);
+                    for (var i = 0; i < 4; i++) {
+                        if ((parts[i] || 0) !== first[i]) { return (parts[i] || 0) > first[i]; }
+                    }
+                    return true;
+                };
+                var get = function (path) { return ApiClient.getJSON(ApiClient.getUrl(path)); };
+                var post = function (path, query) { return ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl(path, query) }); };
+
+                document.querySelectorAll('.needsTabsAndMenus:not([data-ready])').forEach(function (box) {
+                    box.setAttribute('data-ready', '');
+                    var plugin = box.getAttribute('data-plugin');
+                    var show = function (text, label, action) {
+                        box.replaceChildren();
+                        var line = document.createElement('div');
+                        line.textContent = text;
+                        box.appendChild(line);
+                        if (label) {
+                            var button = document.createElement('button');
+                            button.type = 'button';
+                            button.className = 'raised button-submit emby-button';
+                            button.style.marginTop = '.8em';
+                            button.textContent = label;
+                            button.addEventListener('click', function () {
+                                button.disabled = true;
+                                button.textContent = 'One moment...';
+                                action().catch(function (error) {
+                                    console.error('Tabs and Menus could not be installed', error);
+                                    show('That didn\'t work. You can install Tabs and Menus from the catalog on the Dashboard\'s Plugins page instead.', 'Try again', action);
+                                });
+                            });
+                            box.appendChild(button);
+                        }
+                        box.hidden = false;
+                    };
+                    var restart = function () { show('Restart Jellyfin to finish the change to Tabs and Menus.'); };
+                    var install = function () {
+                        return get('Packages').then(function (packages) {
+                            var found = null;
+                            (packages || []).forEach(function (item) {
+                                if (plain(item.guid || item.Guid || item.id || item.Id) !== id) { return; }
+                                (item.versions || item.Versions || []).forEach(function (v) {
+                                    if (!found && isNew(v.version || v.Version)) {
+                                        found = { name: item.name || item.Name, version: v.version || v.Version, repository: v.repositoryUrl || v.RepositoryUrl };
+                                    }
+                                });
+                            });
+                            if (!found) {
+                                show('Tabs and Menus isn\'t in your plugin catalogs. Add this repository on the Dashboard\'s Plugins page, then try again: '
+                                    + 'https://raw.githubusercontent.com/kylerobi/jellyfin-plugin-repo/main/manifest.json', 'Try again', install);
+                                return null;
+                            }
+                            var query = { assemblyGuid: id, version: found.version };
+                            if (found.repository) { query.repositoryUrl = found.repository; }
+                            return post('Packages/Installed/' + encodeURIComponent(found.name), query).then(restart);
+                        });
+                    };
+
+                    // Tabs and Menus is for Jellyfin 12 and newer.
+                    get('System/Info/Public').then(function (server) {
+                        return parseInt(server.Version, 10) < 12 ? null : get('Plugins');
+                    }).then(function (plugins) {
+                        if (!plugins) { return; }
+                        var mine = plugins.filter(function (p) { return plain(p.Id) === id && p.Status !== 'Deleted'; });
+                        var current = mine.filter(function (p) { return isNew(p.Version); });
+                        var has = function (status) { return current.filter(function (p) { return p.Status === status; })[0]; };
+                        if (has('Active')) { return; }
+                        if (has('Restart')) { restart(); return; }
+                        var off = has('Disabled');
+                        if (off) {
+                            show(plugin + ' is meant to run together with Tabs and Menus, which is turned off.', 'Turn on Tabs and Menus', function () {
+                                return post('Plugins/' + off.Id + '/' + off.Version + '/Enable').then(restart);
+                            });
+                        } else if (mine.length) {
+                            show('Custom Tabs is now called Tabs and Menus, and ' + plugin + ' is meant to run together with it. Your tabs, images and settings are kept.',
+                                'Replace Custom Tabs with Tabs and Menus', install);
+                        } else {
+                            show(plugin + ' is meant to run together with Tabs and Menus, which edits Jellyfin\'s tabs and menus and keeps the pages of these plugins together in the Dashboard\'s menu. '
+                                + plugin + ' keeps working until you install it.', 'Install Tabs and Menus', install);
+                        }
+                    }).catch(function (error) { console.warn('Could not check for Tabs and Menus', error); });
+                });
+            })();
+            </script>
             <style>
                 #AgentAccessPage { --aa-accent: #00a4dc; --aa-warn: #e0a030; --aa-bad: #d9534f; --aa-good: #52b54b; --aa-round: 8px; }
                 #AgentAccessPage .aa-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .6em 1em; padding: .9em 1.1em; margin: 0 0 1.2em; border-radius: var(--aa-round); border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.03); }
