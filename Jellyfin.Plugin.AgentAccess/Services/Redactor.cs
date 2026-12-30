@@ -109,10 +109,16 @@ public partial class Redactor
             notes.Add("port " + uri.Port);
         }
 
-        if (uri.AbsolutePath.Length > 1)
+        if (HidesSignIn(value))
         {
-            // Long or odd path parts are often secrets themselves (bot tokens, webhook keys, private topics).
-            var parts = uri.AbsolutePath.TrimEnd('/').Split('/').Select(x => x.Contains(':', StringComparison.Ordinal) || x.Contains('%', StringComparison.Ordinal) || LooksRandom(x) ? "…" : x);
+            notes.Add("path hidden, may hold a sign-in");
+        }
+        else if (uri.AbsolutePath.Length > 1)
+        {
+            // Long or odd path parts are often secrets themselves (bot tokens, webhook keys, private topics), and in a
+            // deeper path a name and password can stand as ordinary words, so only its first part is shown.
+            var all = uri.AbsolutePath.TrimEnd('/').Split('/');
+            var parts = all.Select((x, i) => (all.Length > 3 && i > 1) || x.Contains(':', StringComparison.Ordinal) || x.Contains('%', StringComparison.Ordinal) || LooksRandom(x) ? "…" : x);
             notes.Add("path " + string.Join('/', parts));
         }
 
@@ -129,6 +135,25 @@ public partial class Redactor
 
         return "__REDACTED:" + string.Join(", ", notes).Replace("_", "-", StringComparison.Ordinal) + "__";
     }
+
+    /// <summary>
+    /// Hides the sign-in in the addresses of IPTV providers. It's often part of the path (host/live/name/password/12.ts)
+    /// or in the query (get.php?username=...), where none of the usual names for secrets give it away.
+    /// </summary>
+    private static string HideStreamSignIn(string text)
+    {
+        // Jellyfin's own streams (/videos/...) hold no sign-in, and their addresses help to find playback problems.
+        var s = StreamFile().Replace(text, m => IsPublicHost(m.Groups[2].Value) || JellyfinStream().IsMatch(m.Groups[3].Value) ? m.Value : m.Groups[1].Value + "/[redacted]");
+        s = StreamPath().Replace(s, m => IsPublicHost(m.Groups[2].Value) ? m.Value : m.Groups[1].Value + "/[redacted]");
+        return SignInParam().Replace(s, m => m.Groups[1].Value + "[redacted]");
+    }
+
+    private static bool HidesSignIn(string text) => HideStreamSignIn(text) != text;
+
+    /// <summary>A playlist, feed or TV guide that someone added: its whole address can be what gives access to it.</summary>
+    private static bool IsStreamSource(JsonObject obj) =>
+        obj.FirstOrDefault(p => p.Key.Equals("Type", StringComparison.OrdinalIgnoreCase)).Value is JsonValue v
+        && v.TryGetValue<string>(out var type) && type.ToLowerInvariant() is ("iptv" or "m3u" or "xmltv" or "feed");
 
     private static string KindFor(string value, string? key)
     {
@@ -188,6 +213,7 @@ public partial class Redactor
 
         var s = AgentSecret().Replace(text, "[redacted]");
         s = Jwt().Replace(s, "[redacted]");
+        s = HideStreamSignIn(s);
         // One-time links (such as password reset links written to the log) carry their secret after # or in the query.
         s = UrlFragment().Replace(s, m => LooksLikeTokenText(m.Groups[2].Value) ? m.Groups[1].Value + "[redacted]" : m.Value);
         // A long random-looking string standing alone (a bare reset token) and passwords or codes written out in a sentence.
@@ -258,8 +284,17 @@ public partial class Redactor
         switch (node)
         {
             case JsonObject obj:
+                var source = IsStreamSource(obj);
                 foreach (var name in obj.Select(p => p.Key).ToList())
                 {
+                    if (source && (name.Equals("Url", StringComparison.OrdinalIgnoreCase) || name.Equals("Path", StringComparison.OrdinalIgnoreCase))
+                        && obj[name] is JsonValue address && address.TryGetValue<string>(out var hidden) && hidden.Contains("://", StringComparison.Ordinal))
+                    {
+                        // Whatever the scopes: this address is as good as a password.
+                        obj[name] = Describe(hidden, name, "stream address");
+                        continue;
+                    }
+
                     obj[name] = Settings(obj[name], token, name);
                 }
 
@@ -514,6 +549,21 @@ public partial class Redactor
     private static bool IsHarmlessHost(string host) =>
         host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || IsPublicHost(host) || System.Net.IPAddress.TryParse(host, out _);
 
+    // The address of a playlist or stream file: host, path and query.
+    [GeneratedRegex(@"(?i)\b(https?:/{1,2}(?:[^\s\\""'/?#<>@]*@)?([^\s\\""'/?#<>:]+)(?::\d+)?)(/[^\s\\""'?#<>]*\.(?:m3u8?|mpd|ts|xspf))(?![\w.])(?:\?[^\s\\""'<>]*)?")]
+    private static partial Regex StreamFile();
+
+    // Logs may shorten // to /, and write & as \u0026.
+    // host/live/name/password/12, host/playlist/name/password/m3u and the short form host/name/password/12(.mkv).
+    [GeneratedRegex(@"(?i)\b(https?:/{1,2}(?:[^\s\\""'/?#<>@]*@)?([^\s\\""'/?#<>:]+)(?::\d+)?)/(?:(?:live|movie|series|timeshift|playlist)/[^\s\\""'/?#<>]+/[^\s\\""'/?#<>]+[^\s\\""'<>]*|[^\s\\""'/?#<>]+/[^\s\\""'/?#<>]+/\d+(?:\.\w{2,4})?(?=[\s\\:""'?#<>,;)]|$)(?:\?[^\s\\""'<>]*)?)")]
+    private static partial Regex StreamPath();
+
+    [GeneratedRegex(@"(?i)/(?:videos|audio|livetv)/")]
+    private static partial Regex JellyfinStream();
+
+    [GeneratedRegex(@"(?i)((?:[?&]|\\u0026|&amp;)(?:user|username|login|usr|mac)=)(?!\[redacted)[^\s\\&""'#]+")]
+    private static partial Regex SignInParam();
+
     [GeneratedRegex(@"(?i)(site|public|publishable|sitekey)_?key$")]
     private static partial Regex PublicKeyName();
 
@@ -534,7 +584,7 @@ public partial class Redactor
     [GeneratedRegex(@"(?i)\b((?:(?:temporary|temp|new|reset|one-time|admin)\s+)?(?:(?:password|passwd|passphrase)(?:\s+(?:for|of)\s+\S+)?\s*(?:(?:was|is|will be)\s+(?:set|changed)\s+to|is|was|will be|=|:)|(?:pin|code)(?:\s+(?:for|of)\s+\S+)?\s+(?:(?:was|is|will be)\s+(?:set|changed)\s+to|is|was|will be))\s*:?\s*)(?!\[redacted)[^\s,;]+")]
     private static partial Regex SentenceSecret();
 
-    [GeneratedRegex(@"(?i)([?&](?:token|code|key|reset|ticket|sig|signature|auth|secret|hash|pw|pwd|pass|password|passwd|pin)=)[^\s&""'#]+")]
+    [GeneratedRegex(@"(?i)((?:[?&]|\\u0026|&amp;)(?:token|code|key|reset|ticket|sig|signature|auth|secret|hash|pw|pwd|pass|password|passwd|pin)=)[^\s\\&""'#]+")]
     private static partial Regex LinkSecretParam();
 
     // A whole token used as the user part of a URL, such as https://ghp_xxx@github.com.

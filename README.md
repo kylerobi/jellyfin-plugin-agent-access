@@ -72,6 +72,8 @@ diagnose and manage it without an administrator API key, a password, or the abil
 
 Requires Jellyfin 12.
 
+**Tabs and Menus:** Agent Access is meant to run together with [Tabs and Menus](https://github.com/kylerobi/jellyfin-plugin-tabs-and-menus). If that plugin is missing, the settings page offers to install it; if you still have Custom Tabs, it offers to replace it and keeps your tabs and settings. Agent Access works without it too.
+
 ## Set up a token
 
 1. On the **Tokens** tab, press **New token**. Give it a name, an expiry, the scopes it needs and, ideally, the one IP
@@ -282,7 +284,7 @@ The **Audit log** records every request, refusal, proposal and decision, with th
 | Warn people before a restart | 30 seconds | On-screen warning to everyone signed in before an approved restart. 0 restarts at once. |
 | Wrong tokens before an address is locked out | 10 | Counted over 10 minutes; the lockout lasts 15 minutes. Revoked tokens count too. Expired tokens count only past the requests-per-minute limit. |
 | Allow plugin installs and repositories | off | Installing or updating catalog plugins and changing the plugin repository list, without allowing the other code-running changes. |
-| Allow code-running proposals | off | Plugin installs, plugin repositories, Branding CSS and login text, script/CSS/HTML plugins (JavaScript Injector, Custom Tabs and similar), making a user an administrator. |
+| Allow code-running proposals | off | Plugin installs, plugin repositories, Branding CSS and login text, script/CSS/HTML plugins (JavaScript Injector, Tabs and Menus and similar), making a user an administrator. |
 | Allow destructive proposals | off | Any DELETE, shutdown, `/delete`, `/remove`, `/uninstall`, disabling a user. |
 | Also never allow proposals to these API paths | empty | Extra blocked path prefixes, one per line. |
 
@@ -322,6 +324,7 @@ changes. No scope turns this off.
 | What | Shown as |
 | --- | --- |
 | Passwords, PINs, API keys, tokens, client secrets, private and license keys, JWTs, cookies, `Authorization` headers, `user:pass@` and `token@` in URLs, one-time link secrets (after `#`, or `token=`/`code=` in a query) | `__REDACTED:secret, set, 35 chars__` in settings, `[redacted]` in text |
+| Sign-ins in IPTV and other stream addresses: the whole address of a saved playlist, feed or TV guide, the path of a stream or playlist file, and `username=` or `mac=` in a query | `__REDACTED:stream address, set__` in settings, `http://host/[redacted]` in text |
 | Email addresses (also written as `%40`, `%2540`, `&#64;`, `&#x40;` or `\u0040`) | `__REDACTED:email, valid__` in settings, `[redacted-email]` in text |
 | IP addresses (except loopback and the standard private ranges such as `192.168.0.0/16`) | `__REDACTED:ip, valid__` in settings, `[redacted-ip]` in text |
 
@@ -330,7 +333,7 @@ And unless the token has the matching scope:
 | What | Without the scope | Scope |
 | --- | --- | --- |
 | User names, user ids, device names | `user-3f9a`, `__REDACTED:user id, user-3f9a__`, `device-0b12` | `usernames` / `users` |
-| Service URLs on private hosts | `__REDACTED:url, http, port 5055, path /seerr, host is an IP__` (long path parts, which are often keys, show as `…`) | `hosts` |
+| Service URLs on private hosts | `__REDACTED:url, http, port 5055, path /seerr, host is an IP__` (long parts, and all but the first in a deeper path, show as `…`) | `hosts` |
 | Mail, directory and other server host names | `__REDACTED:host, set__` | `hosts` |
 | File and folder paths | `[data-folder]`, `[log-folder]`, `[library:Movies]/…` in text; `__REDACTED:path, set__` in settings | `paths` |
 
@@ -670,7 +673,7 @@ The responses below come from a test server. Long ones are shortened with `…`.
 ```json
 [
   {
-    "Name": "Custom Tabs",
+    "Name": "Tabs and Menus",
     "Id": "fbacd0b6-fd46-4a05-b0a4-2045d6a135b0",
     "Category": "General",
     "Overview": "Add, reorder and restyle tabs in the Jellyfin web client.",
